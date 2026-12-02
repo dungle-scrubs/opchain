@@ -212,6 +212,33 @@ describe("child-failure classifier", () => {
     expect(classifyChildFailure("the vault doesn't exist")).toBe("notfound");
   });
 
+  for (const wording of [
+    "the specified field cannot be found within the item",
+    "no section matched the secret reference",
+    'could not find field matching "password"',
+    'could not find item "example"',
+    'couldn\'t find item "example"',
+  ]) {
+    for (const wrapped of [false, true]) {
+      test(`classifies op missing-selector wording as notfound: ${wording}, wrapped=${wrapped}`, () => {
+        const stderr = wrapped
+          ? `could not read secret 'op://V/I/f': error resolving secret reference: ${wording}`
+          : wording;
+        expect(classifyChildFailure(stderr)).toBe("notfound");
+      });
+    }
+  }
+
+  for (const wrapped of [false, true]) {
+    test(`keeps op ambiguous-field wording unknown, wrapped=${wrapped}`, () => {
+      const wording = "more than one field matched the secret reference";
+      const stderr = wrapped
+        ? `could not read secret 'op://V/I/f': error resolving secret reference: ${wording}`
+        : wording;
+      expect(classifyChildFailure(stderr)).toBe("unknown");
+    });
+  }
+
   test("classifies transport wording, including no such host", () => {
     expect(
       classifyChildFailure(

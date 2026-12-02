@@ -151,6 +151,22 @@ describe("op --value-fd relay", () => {
       expect(run.stdoutText).not.toContain("--value-fd 3");
     });
   });
+  test("reports notfound for op's real wrapped missing-field failure without leaking output", async () => {
+    const run = await runRelay(
+      ["primary", "--read", "--value-fd", "3", "op", "read", REFERENCE],
+      {
+        env: {
+          OPCHAIN_TEST_OP_READ_STDERR: `could not read secret '${REFERENCE}': error resolving secret reference: the specified field cannot be found within the item`,
+        },
+      },
+    );
+
+    expect(run.result).toEqual({ code: 1, signal: null });
+    expect(run.stderrText).toBe("opchain: relay: child-failed:notfound\n");
+    expect(run.stdoutText).toBe("");
+    expect(run.valueBytes.length).toBe(0);
+  });
+
   describe("successful relay", () => {
     test("delivers the value byte-exact on descriptor 3 with empty stdout and stderr", async () => {
       const run = await runRelay(
