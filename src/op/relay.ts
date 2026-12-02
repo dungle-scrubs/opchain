@@ -99,7 +99,7 @@ const CLASSIFIER_RULES: readonly {
   {
     failureClass: "notfound",
     pattern:
-      /not found|isn't an item|isn't a field|no such(?! host)|doesn't exist/i,
+      /not found|isn't an item|isn't a field|no such(?! host)|doesn't exist|the specified field cannot be found within the item|no section matched the secret reference|could not find field matching|could(?: not|n't) find item/i,
   },
   {
     failureClass: "unreachable",
