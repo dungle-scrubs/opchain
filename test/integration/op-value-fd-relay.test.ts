@@ -156,8 +156,7 @@ describe("op --value-fd relay", () => {
       ["primary", "--read", "--value-fd", "3", "op", "read", REFERENCE],
       {
         env: {
-          OPCHAIN_TEST_OP_READ_STDERR:
-            `could not read secret '${REFERENCE}': error resolving secret reference: the specified field cannot be found within the item`,
+          OPCHAIN_TEST_OP_READ_STDERR: `could not read secret '${REFERENCE}': error resolving secret reference: the specified field cannot be found within the item`,
         },
       },
     );

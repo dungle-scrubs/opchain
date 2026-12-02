@@ -215,9 +215,9 @@ describe("child-failure classifier", () => {
   for (const wording of [
     "the specified field cannot be found within the item",
     "no section matched the secret reference",
-    "could not find field matching \"password\"",
-    "could not find item \"example\"",
-    "couldn't find item \"example\"",
+    'could not find field matching "password"',
+    'could not find item "example"',
+    'couldn\'t find item "example"',
   ]) {
     for (const wrapped of [false, true]) {
       test(`classifies op missing-selector wording as notfound: ${wording}, wrapped=${wrapped}`, () => {
