@@ -28,6 +28,7 @@
     "lint": "biome lint .",
     "pack:dry-run": "npm pack --dry-run",
     "prepare": "test -d .git && husky || true",
+    "release:local": "bash scripts/release-local.sh",
     "test": "bun test",
     "test:integration": "bun test test/integration",
     "test:unit": "bun test test/unit",

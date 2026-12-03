@@ -1,6 +1,0 @@
-release.yml:
-  release: >-
-    Signs with the Mini's non-extractable Developer ID key in the
-    opchain-signing keychain. Hosted runners cannot use that key without
-    a new signing setup. Kevin must decide whether to retain the Mini
-    runner or move this release job off Actions (dungle-scrubs/fleet#280).

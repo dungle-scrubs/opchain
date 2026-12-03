@@ -203,6 +203,33 @@ test("does not submit when archive creation fails", () => {
   expect(r.xcrun).toEqual([]);
 });
 
+test("uses stored Keychain credentials without an API key file", () => {
+  const f = fixture();
+  const r = f.run({
+    APPLE_API_KEY_ID: undefined,
+    APPLE_API_KEY_PATH: undefined,
+    APPLE_API_ISSUER_ID: undefined,
+    APPLE_NOTARY_PROFILE: "opchain-release",
+  });
+  expect(r.status).toBe(0);
+  expect(r.xcrun).toHaveLength(2);
+  for (const line of r.xcrun) {
+    expect(line).toContain("--keychain-profile opchain-release");
+    expect(line).not.toContain("--key ");
+    expect(line).not.toContain("--issuer");
+  }
+});
+
+test("rejects mixing a Keychain profile and API key inputs", () => {
+  const f = fixture();
+  const r = f.run({ APPLE_NOTARY_PROFILE: "opchain-release" });
+  expect(r.status).toBe(2);
+  expect(r.stderr).toContain(
+    "use a Keychain profile or API key environment, not both",
+  );
+  expect(r.lines).toEqual([]);
+});
+
 test("warns but accepts when fetching the notary log fails", () => {
   const f = fixture();
   const r = f.run({ FAKE_LOG_EXIT: "1" });
