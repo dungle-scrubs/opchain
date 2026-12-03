@@ -2,7 +2,12 @@
 # Sign the given binaries with a code-signing identity and the hardened
 # runtime, then verify them.
 #
-# Usage: sign-macos.sh --identity <name> [--team-id <id>] [--timestamp] <binary>...
+# Usage: sign-macos.sh --identity <name> [--keychain <path>] [--team-id <id>] [--timestamp] <binary>...
+#
+# --keychain pins both the identity check and codesign to one keychain. The
+# same Developer ID identity can sit in several keychains (the login keychain
+# included); codesign takes the first in the search list, and a key it may not
+# use without a UI prompt fails as errSecInternalComponent on a runner.
 # Exit 0: all binaries signed and verified.
 # Exit 1: a check or codesign call failed.
 # Exit 2: usage error.
@@ -15,10 +20,12 @@
 set -euo pipefail
 
 usage() {
-  printf '%s\n' 'Usage: sign-macos.sh --identity <name> [--team-id <id>] [--timestamp] <binary>...' >&2
+  printf '%s\n' 'Usage: sign-macos.sh --identity <name> [--keychain <path>] [--team-id <id>] [--timestamp] <binary>...' >&2
   exit 2
 }
 identity=''
+keychain=()
+codesign_keychain=()
 team_id=''
 timestamp=()
 use_timestamp=0
@@ -27,6 +34,9 @@ while [[ $# -gt 0 ]]; do
     --identity)
       [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || usage
       identity="$2"; shift 2 ;;
+    --keychain)
+      [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || usage
+      keychain=("$2"); codesign_keychain=(--keychain "$2"); shift 2 ;;
     --team-id)
       [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || usage
       team_id="$2"; shift 2 ;;
@@ -42,7 +52,7 @@ for binary in "$@"; do
     exit 1
   fi
 done
-if ! identities="$(security find-identity -v -p codesigning 2>/dev/null)" ||
+if ! identities="$(security find-identity -v -p codesigning ${keychain[@]+"${keychain[@]}"} 2>/dev/null)" ||
   ! grep -qF -- "\"$identity\"" <<< "$identities"; then
   printf 'error: signing identity not found: %s\n' "$identity" >&2
   exit 1
@@ -51,7 +61,7 @@ sign_binary() {
   local binary="$1" identifier="$2" attempt=1 output
   local delay="${OPCHAIN_SIGN_RETRY_DELAY:-2}"
   while true; do
-    if output="$(codesign --force --options runtime ${timestamp[@]+"${timestamp[@]}"} --sign "$identity" --identifier "$identifier" "$binary" 2>&1)"; then
+    if output="$(codesign --force --options runtime ${timestamp[@]+"${timestamp[@]}"} ${codesign_keychain[@]+"${codesign_keychain[@]}"} --sign "$identity" --identifier "$identifier" "$binary" 2>&1)"; then
       [[ -z "$output" ]] || printf '%s\n' "$output" >&2
       return 0
     fi
