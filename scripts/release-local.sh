@@ -31,6 +31,7 @@ lock="$common/opchain-local-release.lock"
 mkdir "$lock" 2>/dev/null || fail "another local release may be running; inspect lock $lock before retrying"
 work=''
 helpers=''
+hashes=''
 unlocked=0
 cleanup() {
   local status=$?
@@ -41,7 +42,8 @@ cleanup() {
   fi
   [[ -z "$work" ]] || rm -rf "$work"
   [[ -z "$helpers" ]] || rm -rf "$helpers"
-  rmdir "$lock"
+  [[ -z "$hashes" ]] || rm -rf "$hashes"
+  rmdir "$lock" || printf 'warning: could not remove lock %s\n' "$lock" >&2
   exit "$status"
 }
 trap cleanup EXIT
@@ -81,6 +83,13 @@ team="$(gh api "repos/$repo/actions/variables/APPLE_TEAM_ID" --jq .value)"
   bun run test:integration
   bun run build
 ) >&2
+# Recreate helpers from the immutable commit after all tag-controlled build steps.
+rm -rf "$helpers"
+helpers="$(mktemp -d)"
+for script in sign-macos.sh notarize-macos.sh; do
+  git -C "$root" show "$commit:scripts/$script" > "$helpers/$script"
+  chmod 700 "$helpers/$script"
+done
 # The CLI prompts for the password instead of putting it in argv or the environment.
 unlocked=1
 security unlock-keychain "$keychain"
@@ -88,14 +97,15 @@ security unlock-keychain "$keychain"
   --team-id "$team" --timestamp "$work/dist/opchain" "$work/dist/oprun"
 security lock-keychain "$keychain"
 unlocked=0
-(cd "$work/dist" && shasum -a 256 opchain oprun) > "$helpers/notarized.sha256"
+hashes="$(mktemp -d)"
+(cd "$work/dist" && shasum -a 256 opchain oprun) > "$hashes/notarized.sha256"
 APPLE_NOTARY_PROFILE=opchain-release "$helpers/notarize-macos.sh" \
   "$work/dist/opchain" "$work/dist/oprun"
 for name in opchain oprun; do
   cp "$work/dist/$name" "$helpers/$name"
   "$helpers/$name" --help >/dev/null
 done
-(cd "$work/dist" && shasum -a 256 -c "$helpers/notarized.sha256") || fail 'binary bytes changed after signing or notarization'
+(cd "$work/dist" && shasum -a 256 -c "$hashes/notarized.sha256") || fail 'binary bytes changed after signing or notarization'
 artifacts=()
 for name in opchain oprun; do
   archive="$name-$tag-macos-arm64.tar.gz"
@@ -118,4 +128,9 @@ fi
 gh release create "$tag" --repo "$repo" --verify-tag --draft \
   --title "$tag" --generate-notes "${artifacts[@]}"
 gh release edit "$tag" --repo "$repo" --draft=false
-printf 'Released %s from %s. Hosted Actions will publish npm from these artifacts.\n' "$tag" "$commit"
+if ! gh workflow run release.yml --repo "$repo" --ref main -f "tag=$tag"; then
+  printf 'error: GitHub release %s is published, but npm publishing was not dispatched.\n' "$tag" >&2
+  printf 'Retry: gh workflow run release.yml --repo %s --ref main -f tag=%s\n' "$repo" "$tag" >&2
+  exit 1
+fi
+printf 'Released %s from %s. npm publishing was dispatched on main; the run URL is shown above.\n' "$tag" "$commit"

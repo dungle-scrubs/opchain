@@ -47,6 +47,34 @@ function releaseWorkflow(): unknown {
   );
 }
 
+function workflowStepField(
+  job: "verify" | "npm",
+  name: string,
+  ...path: readonly string[]
+): unknown {
+  return JSON.parse(
+    execFileSync(
+      "ruby",
+      [
+        "-ryaml",
+        "-rjson",
+        "-e",
+        'w=YAML.safe_load(STDIN.read); s=w["jobs"][ARGV[0]]["steps"].find { |step| step["name"] == ARGV[1] }; abort "missing workflow step" unless s; puts JSON.generate(s.dig(*ARGV.drop(2)))',
+        job,
+        name,
+        ...path,
+      ],
+      {
+        encoding: "utf8",
+        input: readFileSync(
+          join(process.cwd(), ".github/workflows/release.yml"),
+          "utf8",
+        ),
+      },
+    ),
+  );
+}
+
 function workflowCommands(job: "verify" | "npm"): readonly string[] {
   const parsed: unknown = JSON.parse(
     execFileSync(
@@ -195,17 +223,25 @@ function fixture(): {
 for name in MACOS_SIGNING_KEYCHAIN_PASSWORD APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
   if [[ \${!name+x} ]]; then printf 'legacy-env %s\\n' "$name" >> "$FAKE_LOG"; fi
 done
-[[ "\${FAKE_BUILD_FAIL:-}" != 1 ]] || exit 1
+[[ "\${FAKE_BUILD_FAIL:-}" != 1 ]] || exit "\${FAKE_BUILD_EXIT:-1}"
 if [[ "$1" == install && "\${FAKE_MUTATE_HELPERS:-}" == 1 ]]; then
   printf '#!/bin/sh\\nexit 78\\n' > scripts/sign-macos.sh
   printf '#!/bin/sh\\nexit 79\\n' > scripts/notarize-macos.sh
 fi
+if [[ "$*" == 'run test:unit' && "\${FAKE_MUTATE_STAGED:-}" == 1 ]]; then
+  staged=$(cat "$FAKE_LOG.helpers")
+  for script in sign-macos.sh notarize-macos.sh; do printf '#!/bin/sh\\nexit 76\\n' > "$staged/$script"; done
+  printf 'staged helpers overwritten during tests\\n' >> "$FAKE_LOG"
+fi
 if [[ "$*" == 'run build' ]]; then
   mkdir -p dist
   for name in opchain oprun; do
-    if [[ "\${FAKE_SMOKE_MUTATE:-}" == 1 ]]; then
-      printf '#!/bin/sh\\necho "# smoke mutated" >> "$0"\\nexit 0\\n' > "dist/$name"
-    else printf '#!/bin/sh\\nexit 0\\n' > "dist/$name"; fi
+    cat > "dist/$name" <<'BINARY'
+#!/bin/sh
+printf 'smoke %s %s\\n' "$(basename "$0")" "$*" >> "$FAKE_LOG"
+if [ "\${FAKE_SMOKE_MUTATE:-}" = 1 ]; then echo '# smoke mutated' >> "$0"; fi
+exit 0
+BINARY
     chmod +x "dist/$name"
   done
   if [[ -n "\${FAKE_MOVE_TAG:-}" ]]; then git --git-dir="$FAKE_ORIGIN" update-ref refs/tags/v1.2.3 "$FAKE_MOVE_TAG"; fi
@@ -220,6 +256,8 @@ elif [[ "$*" == *--check-notarization* ]]; then
 elif [[ "$1" == -dv ]]; then
   printf 'Identifier=dev.opchain.%s\\nCodeDirectory flags=0x10000(runtime)\\nTeamIdentifier=%s\\n' "$(basename "\${!#}")" "\${FAKE_TEAM:-TEAM123456}" >&2
 fi`,
+    cp: `if [[ "$1" == */scripts/sign-macos.sh ]]; then dirname "$2" > "$FAKE_LOG.helpers"; fi
+exec /bin/cp "$@"`,
     ditto: `touch "\${!#}"`,
     gh: `printf 'gh %s\\n' "$*" >> "$FAKE_LOG"
 case "$1 $2" in
@@ -238,6 +276,10 @@ case "$1 $2" in
   'release download')
     while [[ "$1" != --dir ]]; do shift; done
     mkdir -p "$2"; cp "$FAKE_ASSETS/"* "$2/" ;;
+  'workflow run')
+    [[ "\${FAKE_DISPATCH_FAIL:-}" != 1 ]] || exit 1
+    [[ -f "$FAKE_PUBLISHED" ]] || exit 1
+    echo 'https://github.com/dungle-scrubs/opchain/actions/runs/123456' ;;
   *) exit 1 ;;
 esac`,
     npm: `printf 'npm %s\\n' "$*" >> "$FAKE_LOG"
@@ -249,6 +291,8 @@ if [[ "$1" == pack ]]; then
   done
   printf ']}]\\n'
 elif [[ "$1" == publish ]]; then touch "$FAKE_NPM_PUBLISHED"; fi`,
+    rmdir: `[[ "\${FAKE_RMDIR_FAIL:-}" != 1 ]] || exit 1
+exec /bin/rmdir "$@"`,
     security: `printf 'security %s\\n' "$*" >> "$FAKE_LOG"
 if [[ "$1" == find-identity ]]; then echo '  1) ABC "Test Identity"'; fi`,
     uname: `if [[ "$1" == -s ]]; then echo "\${FAKE_OS:-Darwin}"; else echo arm64; fi`,
@@ -350,6 +394,16 @@ test("builds the immutable tag, signs, relocks, notarizes, uploads a draft, then
   expect(r.calls[publish]).toContain("--draft=false");
   expect(r.calls[notary]).toContain("--keychain-profile opchain-release");
   expect(r.calls.filter((line) => line.startsWith("legacy-env "))).toEqual([]);
+  expect(r.calls.filter((line) => line.startsWith("smoke "))).toEqual([
+    "smoke opchain --help",
+    "smoke oprun --help",
+  ]);
+  expect(r.calls).toContain(
+    "gh workflow run release.yml --repo dungle-scrubs/opchain --ref main -f tag=v1.2.3",
+  );
+  expect(r.stdout).toContain(
+    "https://github.com/dungle-scrubs/opchain/actions/runs/123456",
+  );
   expect(
     r.calls.find((line) => line.startsWith("security unlock-keychain")),
   ).not.toContain(" -p ");
@@ -395,6 +449,50 @@ test("reports a missing origin and the stale lock's path", () => {
   expect(stale.status).toBe(1);
   expect(stale.stderr).toContain(lock);
   expect(existsSync(lock)).toBe(true);
+});
+
+test("refreshes tag helpers immediately before signing after tests overwrite the staged copies", () => {
+  const f = fixture();
+  const r = f.run(undefined, { FAKE_MUTATE_STAGED: "1" });
+  expect(r.status, r.stderr).toBe(0);
+  expect(r.calls).toContain("staged helpers overwritten during tests");
+  expect(
+    r.calls.filter((line) => line.startsWith("codesign --force")),
+  ).toHaveLength(2);
+});
+
+test("the notary helper cannot replace the separate signed-byte manifest", () => {
+  const f = fixture();
+  const path = join(f.repo, "scripts/notarize-macos.sh");
+  const original = readFileSync(path, "utf8");
+  const changed = original.replace(
+    "  exit 0\nfi\nprintf 'error: notarization",
+    '  (cd "$(dirname "$1")" && shasum -a 256 opchain oprun) > "$(dirname "$0")/notarized.sha256"\n  exit 0\nfi\nprintf \'error: notarization',
+  );
+  expect(changed).not.toBe(original);
+  writeFileSync(path, changed);
+  f.git(["add", "scripts/notarize-macos.sh"]);
+  f.git(["commit", "-m", "helper manifest attack fixture"]);
+  f.git(["tag", "-f", "v1.2.3"]);
+  f.git(["push", "--force", "origin", "main", "refs/tags/v1.2.3"]);
+  const r = f.run(undefined, { FAKE_MUTATE_NOTARIZED: "1" });
+  expect(r.status).toBe(1);
+  expect(r.stderr).toContain("binary bytes changed");
+  expect(r.calls.some((line) => line.startsWith("gh release create"))).toBe(
+    false,
+  );
+});
+
+test.each([
+  { env: { FAKE_RMDIR_FAIL: "1" }, expected: 0 },
+  {
+    env: { FAKE_BUILD_EXIT: "7", FAKE_BUILD_FAIL: "1", FAKE_RMDIR_FAIL: "1" },
+    expected: 7,
+  },
+])("lock cleanup preserves the release result %j", ({ env, expected }) => {
+  const r = fixture().run(undefined, env);
+  expect(r.status, r.stderr).toBe(expected);
+  expect(r.stderr).toContain("warning: could not remove lock");
 });
 
 test("uses the tag's staged helpers despite caller and build-directory edits", () => {
@@ -526,6 +624,20 @@ test("rejected notarization prevents creating a release", () => {
   );
 });
 
+test("a failed main-branch dispatch keeps the release published and gives an npm retry command", () => {
+  const f = fixture();
+  const r = f.run(undefined, { FAKE_DISPATCH_FAIL: "1" });
+  expect(r.status).toBe(1);
+  expect(existsSync(join(f.root, "published"))).toBe(true);
+  expect(existsSync(join(f.root, "npm-published"))).toBe(false);
+  expect(r.stderr).toContain(
+    "GitHub release v1.2.3 is published, but npm publishing was not dispatched",
+  );
+  expect(r.stderr).toContain(
+    "gh workflow run release.yml --repo dungle-scrubs/opchain --ref main -f tag=v1.2.3",
+  );
+});
+
 test("a failed draft upload cannot publish a release", () => {
   const f = fixture();
   const r = f.run(undefined, { FAKE_UPLOAD_FAIL: "1" });
@@ -599,28 +711,48 @@ test("the real hosted steps consume the signed assets and keep the existing OIDC
   const f = fixture();
   expect(f.run().status).toBe(0);
   const parsed = releaseWorkflow();
-  expect(parsed).toHaveProperty("on.release.types", ["published"]);
+  expect(parsed).not.toHaveProperty("on.release");
+  expect(parsed).toHaveProperty(
+    "on.workflow_dispatch.inputs.tag.required",
+    true,
+  );
   expect(parsed).not.toHaveProperty("on.push");
   expect(parsed).toHaveProperty("jobs.npm.runs-on", "ubuntu-latest");
   expect(parsed).toHaveProperty("jobs.npm.permissions.id-token", "write");
   expect(parsed).toHaveProperty("jobs.npm.needs", "verify");
+  expect(parsed).toHaveProperty("jobs.npm.environment", "npm-publish");
+  expect(parsed).toHaveProperty("jobs.verify.timeout-minutes", 15);
   expect(parsed).toHaveProperty("jobs.verify.runs-on", "macos-15");
   expect(parsed).toHaveProperty(
     "jobs.verify.env.APPLE_TEAM_ID",
     `\${{ vars.APPLE_TEAM_ID }}`,
   );
-  expect(parsed).toHaveProperty(
-    "jobs.npm.steps.0.with.ref",
-    `\${{ needs.verify.outputs.commit }}`,
+  expect(
+    workflowStepField("npm", "Check out the verified commit", "with", "ref"),
+  ).toBe(`\${{ needs.verify.outputs.commit }}`);
+  const uploadName = workflowStepField(
+    "verify",
+    "Preserve the verified bytes for npm",
+    "with",
+    "name",
   );
-  expect(parsed).toHaveProperty(
-    "jobs.npm.steps.1.with.name",
-    "verified-release-binaries",
-  );
-  expect(parsed).toHaveProperty(
-    "jobs.npm.steps.6.env.NPM_CONFIG_IGNORE_SCRIPTS",
-    "true",
-  );
+  expect(uploadName).toBe("verified-release-binaries");
+  expect(
+    workflowStepField(
+      "npm",
+      "Download only the verified binaries",
+      "with",
+      "name",
+    ),
+  ).toBe(uploadName);
+  expect(
+    workflowStepField(
+      "npm",
+      "Publish npm release with the existing trusted publisher",
+      "env",
+      "NPM_CONFIG_IGNORE_SCRIPTS",
+    ),
+  ).toBe("true");
   expect(workflowCommands("npm").join("\n")).toContain(
     "npm publish --provenance --access public",
   );
@@ -647,8 +779,22 @@ test("the real hosted steps consume the signed assets and keep the existing OIDC
   );
   expect(statSync(join(f.root, "npm/dist/opchain")).mode & 0o111).toBe(0o111);
   const calls = readFileSync(join(f.root, "calls"), "utf8");
-  expect(calls).toContain("codesign --verify --strict --check-notarization");
-  expect(calls).toContain(
-    'certificate leaf[subject.OU] = "TEAM123456" and notarized',
-  );
+  const checks = calls
+    .split("\n")
+    .filter((line) =>
+      line.startsWith("codesign --verify --strict --check-notarization"),
+    );
+  expect(checks).toHaveLength(2);
+  for (const check of checks) {
+    expect(check).toContain("anchor apple generic");
+    expect(check).toContain(
+      "certificate 1[field.1.2.840.113635.100.6.2.6] exists",
+    );
+    expect(check).toContain(
+      "certificate leaf[field.1.2.840.113635.100.6.1.13] exists",
+    );
+    expect(check).toContain(
+      'certificate leaf[subject.OU] = "TEAM123456" and notarized',
+    );
+  }
 });

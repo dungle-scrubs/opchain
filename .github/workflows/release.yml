@@ -1,12 +1,11 @@
 name: Release
+run-name: Publish ${{ inputs.tag }}
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: Published release tag to retry on npm
+        description: Published release tag to verify and publish on npm
         required: true
         type: string
 
@@ -14,15 +13,16 @@ permissions:
   contents: read
 
 env:
-  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  RELEASE_TAG: ${{ inputs.tag }}
 
 concurrency:
-  group: release-${{ github.event.release.tag_name || inputs.tag }}
+  group: release-${{ inputs.tag }}
   cancel-in-progress: false
 
 jobs:
   verify:
     runs-on: macos-15
+    timeout-minutes: 15
     outputs:
       commit: ${{ steps.commit.outputs.sha }}
     env:
@@ -38,7 +38,7 @@ jobs:
       - name: Check out the released tag
         uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ github.event.release.tag_name || inputs.tag }}
+          ref: refs/tags/${{ inputs.tag }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -107,6 +107,7 @@ jobs:
 
   npm:
     needs: verify
+    environment: npm-publish
     runs-on: ubuntu-latest
     permissions:
       contents: read
