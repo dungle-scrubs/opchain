@@ -127,11 +127,19 @@ The package `@dungle-scrubs/opchain` ships the signed, notarized `dist/opchain`
 and `dist/oprun` for Apple silicon Macs, with no runtime dependencies.
 
 After the local command uploads all signed artifacts to a draft release, it
-publishes the draft. The `release.published` event starts the hosted job on
-`ubuntu-latest`. That job checks out the exact tag, verifies its package version
-and artifact SHA-256 sums, checks the npm package contents, then publishes with
-OIDC and provenance. The workflow filename remains `release.yml`, preserving
-the existing trusted-publisher identity. No npm token is used.
+publishes the draft. The `release.published` event starts a `macos-15`
+verification job. It requires the tag commit to be on main, checks each archive
+against the checksum entry for its exact filename, and verifies both binaries
+with strict code-signature validation, the configured Developer ID team, and an
+online Apple notarization check. Bare CLI binaries cannot be stapled; the gate
+uses `codesign --check-notarization` with an explicit `notarized` requirement.
+
+The verifier uploads only those verified binary bytes as a workflow artifact.
+The `npm` job on `ubuntu-latest` depends on it, checks out its immutable commit,
+and publishes those bytes after checking the npm package contents. It never
+re-downloads mutable GitHub release assets. The workflow filename remains
+`release.yml`, preserving the existing OIDC trusted-publisher identity and
+provenance. No npm token is used.
 
 If npm publishing fails, re-run the hosted job from Actions or manually dispatch
 `release.yml` with the published tag. Manual dispatch publishes to npm; it is
@@ -159,9 +167,15 @@ bun run release:local "$opchain_tag"
 
 The command fetches the tag and main from `dungle-scrubs/opchain`, requires the
 tagged commit to be part of main, checks the tagged package version, and builds
-that immutable commit in a temporary directory. Uncommitted checkout changes
-are not released. It runs lint, types, unit and integration tests before building,
-signing, notarizing, and packaging the binaries. The signing-keychain password
+that immutable commit in a temporary directory. Before dependency installation,
+it copies the tag's signing and notarization helpers into a separate temporary
+directory. Uncommitted caller edits and changes made by build scripts cannot
+replace the helpers used for this release.
+
+It runs lint, types, unit and integration tests before building and signing.
+After signing it records both binary hashes, notarizes, smoke-tests copies, and
+checks the hashes again before packaging. It rechecks the remote tag and release
+absence immediately before creating the draft. The signing-keychain password
 is requested interactively. To start from another Mac, use `ssh -t mini` first.
 
 Only an explicit local invocation starts a release. Pushing a tag alone no
@@ -171,6 +185,17 @@ or a release step failed, and 2 means invalid command usage. `--help` exits 0.
 An existing release or draft makes the command stop before signing. If an upload
 fails, the draft remains unpublished and npm does not start. Inspect that draft
 before retrying; the command never deletes or overwrites a release automatically.
+
+A release lock also prevents concurrent local releases. If a crashed process
+leaves a stale lock, the error prints its full path. Check the Mini's running
+processes and release terminals first. Only after confirming no release is
+running, remove the empty lock directory from the checkout:
+
+```bash
+rmdir "$(git rev-parse --path-format=absolute --git-common-dir)/opchain-local-release.lock"
+```
+
+Do not remove a live release's lock. `rmdir` refuses a nonempty directory.
 
 ## Verify the install
 

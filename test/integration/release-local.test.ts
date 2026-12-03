@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { strict as assert } from "node:assert";
 import type { SpawnSyncReturns } from "node:child_process";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
@@ -9,6 +10,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,6 +24,108 @@ afterEach(() => {
 
 interface ReleaseResult extends SpawnSyncReturns<string> {
   readonly calls: readonly string[];
+}
+
+function releaseWorkflow(): unknown {
+  return JSON.parse(
+    execFileSync(
+      "ruby",
+      [
+        "-ryaml",
+        "-rjson",
+        "-e",
+        'w=YAML.safe_load(STDIN.read); w["on"]=w.delete(true) if w.key?(true); puts JSON.generate(w)',
+      ],
+      {
+        encoding: "utf8",
+        input: readFileSync(
+          join(process.cwd(), ".github/workflows/release.yml"),
+          "utf8",
+        ),
+      },
+    ),
+  );
+}
+
+function workflowCommands(job: "verify" | "npm"): readonly string[] {
+  const parsed: unknown = JSON.parse(
+    execFileSync(
+      "ruby",
+      [
+        "-ryaml",
+        "-rjson",
+        "-e",
+        'w=YAML.safe_load(STDIN.read); puts JSON.generate(w["jobs"][ARGV[0]]["steps"].map { |s| s["run"] }.compact)',
+        job,
+      ],
+      {
+        encoding: "utf8",
+        input: readFileSync(
+          join(process.cwd(), ".github/workflows/release.yml"),
+          "utf8",
+        ),
+      },
+    ),
+  );
+  assert(Array.isArray(parsed));
+  const entries: readonly unknown[] = parsed;
+  return entries.map((entry) => {
+    assert(typeof entry === "string");
+    return entry;
+  });
+}
+
+function runJob(
+  f: ReturnType<typeof fixture>,
+  job: "verify" | "npm",
+  overrides: NodeJS.ProcessEnv = {},
+): SpawnSyncReturns<string> {
+  const directory = join(f.root, job);
+  execFileSync(
+    "git",
+    ["clone", "--quiet", join(f.root, "origin.git"), directory],
+    { stdio: "ignore" },
+  );
+  const sha =
+    job === "verify"
+      ? "refs/tags/v1.2.3"
+      : readFileSync(join(f.root, "outputs"), "utf8")
+          .trim()
+          .replace(/^sha=/, "");
+  execFileSync(
+    "git",
+    ["-C", directory, "checkout", "--quiet", "--detach", sha],
+    { stdio: "ignore" },
+  );
+  if (job === "npm") {
+    mkdirSync(join(directory, "dist"));
+    for (const name of ["opchain", "oprun"]) {
+      copyFileSync(
+        join(f.root, "verify/dist", name),
+        join(directory, "dist", name),
+      );
+      chmodSync(join(directory, "dist", name), 0o644);
+    }
+  }
+  const temporary = join(f.root, `runner-${job}`);
+  mkdirSync(temporary);
+  const env: NodeJS.ProcessEnv = {
+    ...f.env,
+    NPM_CONFIG_IGNORE_SCRIPTS: job === "npm" ? "true" : "",
+    RUNNER_TEMP: temporary,
+    ...overrides,
+  };
+  const commands = workflowCommands(job);
+  let result = spawnSync("true", { encoding: "utf8" });
+  for (const command of commands) {
+    result = spawnSync("bash", ["-e", "-c", command], {
+      cwd: directory,
+      encoding: "utf8",
+      env,
+    });
+    if (result.status !== 0) break;
+  }
+  return result;
 }
 
 function fixture(): {
@@ -88,26 +192,44 @@ function fixture(): {
   git(["push", "origin", "main", "refs/tags/v1.2.3"]);
   const tools = {
     bun: `printf 'bun %s\\n' "$*" >> "$FAKE_LOG"
+for name in MACOS_SIGNING_KEYCHAIN_PASSWORD APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
+  if [[ \${!name+x} ]]; then printf 'legacy-env %s\\n' "$name" >> "$FAKE_LOG"; fi
+done
 [[ "\${FAKE_BUILD_FAIL:-}" != 1 ]] || exit 1
+if [[ "$1" == install && "\${FAKE_MUTATE_HELPERS:-}" == 1 ]]; then
+  printf '#!/bin/sh\\nexit 78\\n' > scripts/sign-macos.sh
+  printf '#!/bin/sh\\nexit 79\\n' > scripts/notarize-macos.sh
+fi
 if [[ "$*" == 'run build' ]]; then
   mkdir -p dist
-  for name in opchain oprun; do printf '#!/bin/sh\\nexit 0\\n' > "dist/$name"; chmod +x "dist/$name"; done
+  for name in opchain oprun; do
+    if [[ "\${FAKE_SMOKE_MUTATE:-}" == 1 ]]; then
+      printf '#!/bin/sh\\necho "# smoke mutated" >> "$0"\\nexit 0\\n' > "dist/$name"
+    else printf '#!/bin/sh\\nexit 0\\n' > "dist/$name"; fi
+    chmod +x "dist/$name"
+  done
+  if [[ -n "\${FAKE_MOVE_TAG:-}" ]]; then git --git-dir="$FAKE_ORIGIN" update-ref refs/tags/v1.2.3 "$FAKE_MOVE_TAG"; fi
 fi`,
     codesign: `printf 'codesign %s\\n' "$*" >> "$FAKE_LOG"
 if [[ "$*" == *'--sign '* ]]; then
   [[ "\${FAKE_SIGN_FAIL:-}" != 1 ]] || exit 1
+  printf '%s\\n' "\${!#}" > "$FAKE_LOG.signed"
   printf '# signed fixture\\n' >> "\${!#}"
+elif [[ "$*" == *--check-notarization* ]]; then
+  [[ "\${FAKE_VERIFY_FAIL:-}" != 1 && "\${FAKE_TICKET_FAIL:-}" != 1 ]] || exit 1
 elif [[ "$1" == -dv ]]; then
-  printf 'Identifier=dev.opchain.%s\\nCodeDirectory flags=0x10000(runtime)\\nTeamIdentifier=TEAM123\\n' "$(basename "\${!#}")" >&2
+  printf 'Identifier=dev.opchain.%s\\nCodeDirectory flags=0x10000(runtime)\\nTeamIdentifier=%s\\n' "$(basename "\${!#}")" "\${FAKE_TEAM:-TEAM123456}" >&2
 fi`,
     ditto: `touch "\${!#}"`,
     gh: `printf 'gh %s\\n' "$*" >> "$FAKE_LOG"
 case "$1 $2" in
   'api repos/dungle-scrubs/opchain/actions/variables/MACOS_SIGNING_IDENTITY') echo 'Test Identity' ;;
-  'api repos/dungle-scrubs/opchain/actions/variables/APPLE_TEAM_ID') echo TEAM123 ;;
+  'api repos/dungle-scrubs/opchain/actions/variables/APPLE_TEAM_ID') echo TEAM123456 ;;
   'release view')
     if [[ "$*" == *'--json isDraft'* ]]; then echo false; exit 0; fi
-    [[ "\${FAKE_EXISTING:-}" == 1 || -f "$FAKE_PUBLISHED" ]] ;;
+    count=$(cat "$FAKE_LOG.views" 2>/dev/null || echo 0)
+    count=$((count + 1)); echo "$count" > "$FAKE_LOG.views"
+    [[ "\${FAKE_EXISTING:-}" == 1 || -f "$FAKE_PUBLISHED" || ( "\${FAKE_RELEASE_APPEARS:-}" == 1 && "$count" -gt 1 ) ]] ;;
   'release create')
     touch "$FAKE_DRAFT"
     [[ "\${FAKE_UPLOAD_FAIL:-}" != 1 ]] || exit 1
@@ -133,6 +255,7 @@ if [[ "$1" == find-identity ]]; then echo '  1) ABC "Test Identity"'; fi`,
     xcrun: `printf 'xcrun %s\\n' "$*" >> "$FAKE_LOG"
 if [[ "$2" == submit ]]; then
   printf '{"id":"fixture-1","status":"%s"}\\n' "\${FAKE_NOTARY_STATUS:-Accepted}"
+  if [[ "\${FAKE_MUTATE_NOTARIZED:-}" == 1 ]]; then printf '# changed after notarization\\n' >> "$(cat "$FAKE_LOG.signed")"; fi
 else echo '{"issues":null}' > "\${!#}"; fi`,
   };
   for (const [name, body] of Object.entries(tools)) {
@@ -142,16 +265,23 @@ else echo '{"issues":null}' > "\${!#}"; fi`,
   }
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    APPLE_API_ISSUER_ID: "discarded-legacy-secret",
     APPLE_API_KEY_ID: "discarded-legacy-secret",
+    APPLE_API_KEY_P8_BASE64: "discarded-legacy-secret",
+    APPLE_API_KEY_PATH: "discarded-legacy-secret",
+    APPLE_TEAM_ID: "TEAM123456",
     FAKE_ASSETS: assets,
     FAKE_DRAFT: join(root, "draft"),
     FAKE_LOG: log,
     FAKE_NPM_PUBLISHED: join(root, "npm-published"),
+    FAKE_ORIGIN: join(root, "origin.git"),
     FAKE_PUBLISHED: join(root, "published"),
     GITHUB_ACTIONS: "",
     GITHUB_REPOSITORY: "dungle-scrubs/opchain",
     GITHUB_STEP_SUMMARY: join(root, "summary"),
+    GITHUB_OUTPUT: join(root, "outputs"),
     HOME: home,
+    MACOS_SIGNING_KEYCHAIN_PASSWORD: "discarded-legacy-secret",
     PATH: `${bin}:${process.env.PATH}`,
     RELEASE_TAG: "v1.2.3",
     RUNNER_TEMP: join(root, "runner"),
@@ -219,6 +349,7 @@ test("builds the immutable tag, signs, relocks, notarizes, uploads a draft, then
   expect(r.calls[create]).toContain("--verify-tag --draft");
   expect(r.calls[publish]).toContain("--draft=false");
   expect(r.calls[notary]).toContain("--keychain-profile opchain-release");
+  expect(r.calls.filter((line) => line.startsWith("legacy-env "))).toEqual([]);
   expect(
     r.calls.find((line) => line.startsWith("security unlock-keychain")),
   ).not.toContain(" -p ");
@@ -250,6 +381,82 @@ test("refuses a fork remote before fetching or releasing", () => {
   expect(r.status).toBe(1);
   expect(r.stderr).toContain("origin must be dungle-scrubs/opchain");
   expect(r.calls).toEqual([]);
+});
+
+test("reports a missing origin and the stale lock's path", () => {
+  const f = fixture();
+  f.git(["remote", "remove", "origin"]);
+  const missing = f.run();
+  expect(missing.status).toBe(1);
+  expect(missing.stderr).toContain("origin must be dungle-scrubs/opchain");
+  const lock = join(f.repo, ".git/opchain-local-release.lock");
+  mkdirSync(lock);
+  const stale = f.run();
+  expect(stale.status).toBe(1);
+  expect(stale.stderr).toContain(lock);
+  expect(existsSync(lock)).toBe(true);
+});
+
+test("uses the tag's staged helpers despite caller and build-directory edits", () => {
+  const f = fixture();
+  for (const name of ["sign-macos.sh", "notarize-macos.sh"])
+    writeFileSync(join(f.repo, "scripts", name), "#!/bin/sh\nexit 77\n");
+  const r = f.run(undefined, { FAKE_MUTATE_HELPERS: "1" });
+  expect(r.status, r.stderr).toBe(0);
+  expect(existsSync(join(f.root, "published"))).toBe(true);
+});
+
+test("a smoke test that changes its executable only changes the copy", () => {
+  const f = fixture();
+  const r = f.run(undefined, { FAKE_SMOKE_MUTATE: "1" });
+  expect(r.status, r.stderr).toBe(0);
+  const archived = execFileSync(
+    "tar",
+    ["-xOzf", join(f.assets, "opchain-v1.2.3-macos-arm64.tar.gz"), "opchain"],
+    { encoding: "utf8" },
+  );
+  expect(archived).not.toContain("# smoke mutated\n# signed fixture");
+  expect(archived.endsWith("# signed fixture\n")).toBe(true);
+});
+
+test("rejects changed bytes after notarization", () => {
+  const f = fixture();
+  const r = f.run(undefined, { FAKE_MUTATE_NOTARIZED: "1" });
+  expect(r.status).toBe(1);
+  expect(r.stderr).toContain("binary bytes changed");
+  expect(r.calls.some((line) => line.startsWith("gh release create"))).toBe(
+    false,
+  );
+});
+
+test("rejects a moved remote tag right before creating the release", () => {
+  const f = fixture();
+  writeFileSync(join(f.repo, "new-file"), "new main commit");
+  f.git(["add", "new-file"]);
+  f.git(["commit", "-m", "next"]);
+  f.git(["push", "origin", "main"]);
+  const r = f.run(undefined, { FAKE_MOVE_TAG: f.git(["rev-parse", "HEAD"]) });
+  expect(r.status).toBe(1);
+  expect(r.stderr).toContain("release tag moved");
+  expect(r.calls.some((line) => line.startsWith("gh release create"))).toBe(
+    false,
+  );
+});
+
+test("peels an annotated remote tag when rechecking the commit", () => {
+  const f = fixture();
+  f.git(["tag", "-f", "-a", "v1.2.3", "-m", "annotated"]);
+  f.git(["push", "--force", "origin", "refs/tags/v1.2.3"]);
+  expect(f.run().status).toBe(0);
+});
+
+test("rechecks release absence after notarization", () => {
+  const r = fixture().run(undefined, { FAKE_RELEASE_APPEARS: "1" });
+  expect(r.status).toBe(1);
+  expect(r.stderr).toContain("release or draft appeared");
+  expect(r.calls.some((line) => line.startsWith("gh release create"))).toBe(
+    false,
+  );
 });
 
 test("refuses an existing release before building or unlocking", () => {
@@ -334,89 +541,114 @@ test("the hosted download step rejects a changed artifact before npm publishing"
     join(f.assets, "opchain-v1.2.3-macos-arm64.tar.gz"),
     "changed artifact",
   );
-  const command = execFileSync(
-    "ruby",
-    [
-      "-ryaml",
-      "-e",
-      'w=YAML.safe_load(STDIN.read); puts w["jobs"]["npm"]["steps"].find { |s| s["name"] == "Download the signed and notarized binaries" }.fetch("run")',
-    ],
-    {
-      encoding: "utf8",
-      input: readFileSync(
-        join(process.cwd(), ".github/workflows/release.yml"),
-        "utf8",
-      ),
-    },
-  );
-  const result = spawnSync("bash", ["-e", "-c", command], {
-    cwd: f.repo,
-    encoding: "utf8",
-    env: f.env,
-  });
+  const result = runJob(f, "verify");
   expect(result.status).not.toBe(0);
   expect(result.stdout).toContain("FAILED");
   expect(existsSync(join(f.root, "npm-published"))).toBe(false);
 });
 
+test("a decoy checksum cannot stand in for either expected archive", () => {
+  const f = fixture();
+  expect(f.run().status).toBe(0);
+  const decoy = "decoy-macos-arm64.tar.gz";
+  writeFileSync(join(f.assets, decoy), "decoy");
+  const checksum = execFileSync("shasum", ["-a", "256", decoy], {
+    cwd: f.assets,
+    encoding: "utf8",
+  });
+  for (const name of ["opchain", "oprun"])
+    writeFileSync(
+      join(f.assets, `${name}-v1.2.3-macos-arm64.tar.gz.sha256`),
+      checksum,
+    );
+  const result = runJob(f, "verify");
+  expect(result.status).not.toBe(0);
+  expect(result.stdout).toContain("Missing or invalid checksum");
+  expect(existsSync(join(f.root, "npm-published"))).toBe(false);
+});
+
+test.each([
+  { FAKE_VERIFY_FAIL: "1" },
+  { FAKE_TEAM: "OTHER12345" },
+  { FAKE_TICKET_FAIL: "1" },
+])("hosted verification rejects %j", (env) => {
+  const f = fixture();
+  expect(f.run().status).toBe(0);
+  const result = runJob(f, "verify", env);
+  expect(result.status).not.toBe(0);
+  expect(existsSync(join(f.root, "npm-published"))).toBe(false);
+});
+
+test("hosted verification rejects a release tag outside origin/main", () => {
+  const f = fixture();
+  expect(f.run().status).toBe(0);
+  f.git(["switch", "-c", "off-main"]);
+  writeFileSync(join(f.repo, "off-main"), "not merged");
+  f.git(["add", "off-main"]);
+  f.git(["commit", "-m", "off main"]);
+  f.git(["tag", "-f", "v1.2.3"]);
+  f.git(["push", "--force", "origin", "refs/tags/v1.2.3"]);
+  const result = runJob(f, "verify");
+  expect(result.status).not.toBe(0);
+  expect(readFileSync(join(f.root, "calls"), "utf8")).not.toContain(
+    "gh release download",
+  );
+});
+
 test("the real hosted steps consume the signed assets and keep the existing OIDC identity", () => {
   const f = fixture();
   expect(f.run().status).toBe(0);
-  const yaml = readFileSync(
-    join(process.cwd(), ".github/workflows/release.yml"),
-    "utf8",
-  );
-  const parsed: unknown = JSON.parse(
-    execFileSync(
-      "ruby",
-      [
-        "-ryaml",
-        "-rjson",
-        "-e",
-        'w=YAML.safe_load(STDIN.read); w["on"]=w.delete(true) if w.key?(true); puts JSON.generate(w)',
-      ],
-      { encoding: "utf8", input: yaml },
-    ),
-  );
+  const parsed = releaseWorkflow();
   expect(parsed).toHaveProperty("on.release.types", ["published"]);
   expect(parsed).not.toHaveProperty("on.push");
   expect(parsed).toHaveProperty("jobs.npm.runs-on", "ubuntu-latest");
   expect(parsed).toHaveProperty("jobs.npm.permissions.id-token", "write");
+  expect(parsed).toHaveProperty("jobs.npm.needs", "verify");
+  expect(parsed).toHaveProperty("jobs.verify.runs-on", "macos-15");
+  expect(parsed).toHaveProperty(
+    "jobs.verify.env.APPLE_TEAM_ID",
+    `\${{ vars.APPLE_TEAM_ID }}`,
+  );
+  expect(parsed).toHaveProperty(
+    "jobs.npm.steps.0.with.ref",
+    `\${{ needs.verify.outputs.commit }}`,
+  );
+  expect(parsed).toHaveProperty(
+    "jobs.npm.steps.1.with.name",
+    "verified-release-binaries",
+  );
+  expect(parsed).toHaveProperty(
+    "jobs.npm.steps.6.env.NPM_CONFIG_IGNORE_SCRIPTS",
+    "true",
+  );
+  expect(workflowCommands("npm").join("\n")).toContain(
+    "npm publish --provenance --access public",
+  );
+  expect(workflowCommands("npm").join("\n")).not.toContain(
+    "gh release download",
+  );
   expect(JSON.stringify(parsed)).not.toContain("self-hosted");
   expect(JSON.stringify(parsed)).not.toContain("secrets.");
   expect(
     existsSync(join(process.cwd(), ".github/macos-runner-exceptions.yml")),
   ).toBe(false);
-  const steps: unknown = JSON.parse(
-    execFileSync(
-      "ruby",
-      [
-        "-ryaml",
-        "-rjson",
-        "-e",
-        'w=YAML.safe_load(STDIN.read); puts JSON.generate(w["jobs"]["npm"]["steps"].map { |s| s["run"] if s["name"] != "Install npm 11.21.0" }.compact)',
-      ],
-      { encoding: "utf8", input: yaml },
-    ),
-  );
-  expect(Array.isArray(steps)).toBe(true);
-  if (!Array.isArray(steps)) return;
-  const hosted = join(f.root, "hosted");
-  mkdirSync(hosted);
-  writeFileSync(join(hosted, "package.json"), '{"version":"1.2.3"}\n');
-  const commands: readonly unknown[] = steps;
-  for (const step of commands) {
-    expect(typeof step).toBe("string");
-    if (typeof step !== "string") return;
-    const result = spawnSync("bash", ["-e", "-c", step], {
-      cwd: hosted,
-      encoding: "utf8",
-      env: f.env,
-    });
-    expect(result.status, result.stderr).toBe(0);
-  }
+  const verified = runJob(f, "verify");
+  expect(verified.status, verified.stderr).toBe(0);
+  for (const name of ["opchain", "oprun"])
+    writeFileSync(
+      join(f.assets, `${name}-v1.2.3-macos-arm64.tar.gz`),
+      "replaced after verification",
+    );
+  const published = runJob(f, "npm");
+  expect(published.status, published.stderr).toBe(0);
   expect(existsSync(join(f.root, "npm-published"))).toBe(true);
-  expect(readFileSync(join(hosted, "dist/opchain"), "utf8")).toContain(
+  expect(readFileSync(join(f.root, "npm/dist/opchain"), "utf8")).toContain(
     "signed fixture",
+  );
+  expect(statSync(join(f.root, "npm/dist/opchain")).mode & 0o111).toBe(0o111);
+  const calls = readFileSync(join(f.root, "calls"), "utf8");
+  expect(calls).toContain("codesign --verify --strict --check-notarization");
+  expect(calls).toContain(
+    'certificate leaf[subject.OU] = "TEAM123456" and notarized',
   );
 });

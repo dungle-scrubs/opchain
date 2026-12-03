@@ -28,8 +28,9 @@ keychain="$HOME/Library/Keychains/opchain-signing.keychain-db"
 [[ -f "$keychain" ]] || fail 'the Mini signing keychain is missing'
 common="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)"
 lock="$common/opchain-local-release.lock"
-mkdir "$lock" 2>/dev/null || fail 'another local release is running; inspect the release lock before retrying'
+mkdir "$lock" 2>/dev/null || fail "another local release may be running; inspect lock $lock before retrying"
 work=''
+helpers=''
 unlocked=0
 cleanup() {
   local status=$?
@@ -39,6 +40,7 @@ cleanup() {
     status=1
   fi
   [[ -z "$work" ]] || rm -rf "$work"
+  [[ -z "$helpers" ]] || rm -rf "$helpers"
   rmdir "$lock"
   exit "$status"
 }
@@ -46,7 +48,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 work="$(mktemp -d)"
-remote="$(git -C "$root" config --get remote.origin.url)"
+remote="$(git -C "$root" config --get remote.origin.url)" || fail 'origin must be dungle-scrubs/opchain on GitHub'
 case "$remote" in
   git@github.com:dungle-scrubs/opchain|git@github.com:dungle-scrubs/opchain.git|https://github.com/dungle-scrubs/opchain|https://github.com/dungle-scrubs/opchain.git|ssh://git@github.com/dungle-scrubs/opchain.git) ;;
   *) fail 'origin must be dungle-scrubs/opchain on GitHub' ;;
@@ -58,6 +60,12 @@ git -C "$root" merge-base --is-ancestor "$commit" refs/remotes/origin/main || fa
 git -C "$root" archive "$commit" | tar -x -C "$work"
 version="$(jq -r .version "$work/package.json")"
 [[ "$tag" == "v$version" ]] || fail 'tag does not match the tagged package.json version'
+helpers="$(mktemp -d)"
+for script in sign-macos.sh notarize-macos.sh; do
+  [[ -f "$work/scripts/$script" && ! -L "$work/scripts/$script" ]] || fail "tag is missing regular scripts/$script"
+  cp "$work/scripts/$script" "$helpers/$script"
+  chmod 700 "$helpers/$script"
+done
 if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
   fail 'a release or draft already exists for this tag; inspect it before retrying'
 fi
@@ -76,20 +84,36 @@ team="$(gh api "repos/$repo/actions/variables/APPLE_TEAM_ID" --jq .value)"
 # The CLI prompts for the password instead of putting it in argv or the environment.
 unlocked=1
 security unlock-keychain "$keychain"
-"$root/scripts/sign-macos.sh" --identity "$identity" --keychain "$keychain" \
+"$helpers/sign-macos.sh" --identity "$identity" --keychain "$keychain" \
   --team-id "$team" --timestamp "$work/dist/opchain" "$work/dist/oprun"
 security lock-keychain "$keychain"
 unlocked=0
-APPLE_NOTARY_PROFILE=opchain-release "$root/scripts/notarize-macos.sh" \
+(cd "$work/dist" && shasum -a 256 opchain oprun) > "$helpers/notarized.sha256"
+APPLE_NOTARY_PROFILE=opchain-release "$helpers/notarize-macos.sh" \
   "$work/dist/opchain" "$work/dist/oprun"
+for name in opchain oprun; do
+  cp "$work/dist/$name" "$helpers/$name"
+  "$helpers/$name" --help >/dev/null
+done
+(cd "$work/dist" && shasum -a 256 -c "$helpers/notarized.sha256") || fail 'binary bytes changed after signing or notarization'
 artifacts=()
 for name in opchain oprun; do
-  "$work/dist/$name" --help >/dev/null
   archive="$name-$tag-macos-arm64.tar.gz"
   tar -czf "$work/$archive" -C "$work/dist" "$name"
   (cd "$work" && shasum -a 256 "$archive" > "$archive.sha256")
   artifacts+=("$work/$archive" "$work/$archive.sha256")
 done
+# Recheck the remote tag, peeling annotated tags, after the build and notarization.
+refs="$(git -C "$root" ls-remote --exit-code origin "refs/tags/$tag" "refs/tags/$tag^{}")" || fail 'release tag disappeared before release creation'
+remote_commit=''
+while read -r sha ref; do
+  if [[ "$ref" == "refs/tags/$tag^{}" ]]; then remote_commit="$sha";
+  elif [[ "$ref" == "refs/tags/$tag" && -z "$remote_commit" ]]; then remote_commit="$sha"; fi
+done <<< "$refs"
+[[ "$remote_commit" == "$commit" ]] || fail 'release tag moved before release creation'
+if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+  fail 'a release or draft appeared before release creation'
+fi
 # Publishing the draft last prevents the npm workflow racing the asset uploads.
 gh release create "$tag" --repo "$repo" --verify-tag --draft \
   --title "$tag" --generate-notes "${artifacts[@]}"

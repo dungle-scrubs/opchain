@@ -13,18 +13,20 @@ on:
 permissions:
   contents: read
 
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
 concurrency:
   group: release-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
 jobs:
-  npm:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
+  verify:
+    runs-on: macos-15
+    outputs:
+      commit: ${{ steps.commit.outputs.sha }}
     env:
-      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
     steps:
       - name: Validate release tag
         run: |
@@ -37,9 +39,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ github.event.release.tag_name || inputs.tag }}
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify published release and package version
+      - name: Verify published release, package version, and main ancestry
+        id: commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -47,23 +51,81 @@ jobs:
             echo '::error::Release tag does not match package.json'
             exit 1
           fi
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
           if [ "$(gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" != false ]; then
             echo '::error::The GitHub release must be published first'
             exit 1
           fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Download the signed and notarized binaries
+      - name: Download and verify the signed and notarized binaries
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ ! "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then
+            echo '::error::A pinned Developer ID team is required'
+            exit 1
+          fi
           release_dir="$RUNNER_TEMP/release"
           gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" \
             --pattern '*-macos-arm64.tar.gz*' --dir "$release_dir"
-          (cd "$release_dir" && shasum -a 256 -c ./*.sha256)
           mkdir -p dist
           for name in opchain oprun; do
-            tar -xzf "$release_dir/${name}-${RELEASE_TAG}-macos-arm64.tar.gz" -C dist "$name"
+            archive="${name}-${RELEASE_TAG}-macos-arm64.tar.gz"
+            hash="$(awk -v file="$archive" 'NF == 2 && $2 == file { print $1 }' "$release_dir/$archive.sha256")"
+            if [[ ! "$hash" =~ ^[a-fA-F0-9]{64}$ ]]; then
+              echo "::error::Missing or invalid checksum for $archive"
+              exit 1
+            fi
+            (cd "$release_dir" && printf '%s  %s\n' "$hash" "$archive" | shasum -a 256 -c -)
+            tar -xOzf "$release_dir/$archive" "$name" > "dist/$name"
+            chmod 755 "dist/$name"
+            if [[ ! -f "dist/$name" || -L "dist/$name" ]]; then
+              echo "::error::Expected a regular binary: $name"
+              exit 1
+            fi
+            # Bare Mach-O files cannot be stapled; codesign checks their online ticket.
+            codesign --verify --strict --check-notarization \
+              -R="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\" and notarized" \
+              "dist/$name"
+            details="$(codesign -dv "dist/$name" 2>&1)"
+            if ! grep -qxF "TeamIdentifier=$APPLE_TEAM_ID" <<< "$details"; then
+              echo "::error::Wrong Developer ID team for $name"
+              exit 1
+            fi
           done
+
+      - name: Preserve the verified bytes for npm
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-release-binaries
+          path: |
+            dist/opchain
+            dist/oprun
+          if-no-files-found: error
+          retention-days: 1
+
+  npm:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out the verified commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+
+      - name: Download only the verified binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: verified-release-binaries
+          path: dist
+
+      - name: Restore binary executable permissions
+        run: chmod 755 dist/opchain dist/oprun
 
       - name: Set up Node
         uses: actions/setup-node@v4
