@@ -132,6 +132,28 @@ test("omits timestamp unless requested", () => {
   );
 });
 
+test("pins the identity check and codesign to --keychain", () => {
+  const f = fixture();
+  const keychain = "/tmp/signing keychain.keychain-db";
+  const r = f.run([
+    "--identity",
+    "Test Identity",
+    "--keychain",
+    keychain,
+    ...f.binaries,
+  ]);
+  expect(r.status).toBe(0);
+  expect(r.lines[0]).toBe(
+    `security find-identity -v -p codesigning ${keychain}`,
+  );
+  expect(r.signs).toEqual(
+    f.binaries.map(
+      (binary, i) =>
+        `codesign --force --options runtime --keychain ${keychain} --sign Test Identity --identifier dev.opchain.${i === 0 ? "opchain" : "oprun"} ${binary}`,
+    ),
+  );
+});
+
 test("rejects an identity absent from the quoted identity list", () => {
   const f = fixture();
   const r = f.run(["--identity", "Test Identity", ...f.binaries], {
@@ -259,7 +281,7 @@ test("requires an identity and binaries and rejects malformed options", () => {
     const r = f.run(args);
     expect(r.status).toBe(2);
     expect(r.stderr).toContain(
-      "Usage: sign-macos.sh --identity <name> [--team-id <id>] [--timestamp] <binary>...",
+      "Usage: sign-macos.sh --identity <name> [--keychain <path>] [--team-id <id>] [--timestamp] <binary>...",
     );
     expect(r.lines).toEqual([]);
   }

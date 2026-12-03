@@ -75,7 +75,7 @@ jobs:
           if [ -z "$APPLE_TEAM_ID" ]; then
             echo "::error::APPLE_TEAM_ID is not set"; exit 1
           fi
-          scripts/sign-macos.sh --identity "$MACOS_SIGNING_IDENTITY" --team-id "$APPLE_TEAM_ID" --timestamp dist/opchain dist/oprun
+          scripts/sign-macos.sh --identity "$MACOS_SIGNING_IDENTITY" --keychain "$HOME/Library/Keychains/opchain-signing.keychain-db" --team-id "$APPLE_TEAM_ID" --timestamp dist/opchain dist/oprun
 
       - name: Lock signing keychain
         if: always()
