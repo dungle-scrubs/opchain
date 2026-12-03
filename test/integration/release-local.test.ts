@@ -14,8 +14,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
+const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+const realShasum = execFileSync("which", ["shasum"], {
+  encoding: "utf8",
+}).trim();
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0))
@@ -229,9 +233,13 @@ if [[ "$1" == install && "\${FAKE_MUTATE_HELPERS:-}" == 1 ]]; then
   printf '#!/bin/sh\\nexit 79\\n' > scripts/notarize-macos.sh
 fi
 if [[ "$*" == 'run test:unit' && "\${FAKE_MUTATE_STAGED:-}" == 1 ]]; then
-  staged=$(cat "$FAKE_LOG.helpers")
-  for script in sign-macos.sh notarize-macos.sh; do printf '#!/bin/sh\\nexit 76\\n' > "$staged/$script"; done
-  printf 'staged helpers overwritten during tests\\n' >> "$FAKE_LOG"
+  if [[ -f "$FAKE_LOG.helpers" ]]; then
+    staged=$(cat "$FAKE_LOG.helpers")
+    for script in sign-macos.sh notarize-macos.sh; do printf '#!/bin/sh\\nexit 76\\n' > "$staged/$script"; done
+    printf 'staged helpers overwritten during tests\\n' >> "$FAKE_LOG"
+  else
+    printf 'no staged helpers during tests\\n' >> "$FAKE_LOG"
+  fi
 fi
 if [[ "$*" == 'run build' ]]; then
   mkdir -p dist
@@ -282,6 +290,10 @@ case "$1 $2" in
     echo 'https://github.com/dungle-scrubs/opchain/actions/runs/123456' ;;
   *) exit 1 ;;
 esac`,
+    git: `case "$*" in
+  *':scripts/sign-macos.sh'*|*':scripts/notarize-macos.sh'*) printf 'helper-refresh %s\\n' "$*" >> "$FAKE_LOG" ;;
+esac
+exec "$FAKE_REAL_GIT" "$@"`,
     npm: `printf 'npm %s\\n' "$*" >> "$FAKE_LOG"
 if [[ "$1" == pack ]]; then
   printf '[{"files":['
@@ -295,6 +307,8 @@ elif [[ "$1" == publish ]]; then touch "$FAKE_NPM_PUBLISHED"; fi`,
 exec /bin/rmdir "$@"`,
     security: `printf 'security %s\\n' "$*" >> "$FAKE_LOG"
 if [[ "$1" == find-identity ]]; then echo '  1) ABC "Test Identity"'; fi`,
+    shasum: `if [[ "$*" == *' -c '* ]]; then printf 'hash-check %s\\n' "\${!#}" >> "$FAKE_LOG"; fi
+exec "$FAKE_REAL_SHASUM" "$@"`,
     uname: `if [[ "$1" == -s ]]; then echo "\${FAKE_OS:-Darwin}"; else echo arm64; fi`,
     xcrun: `printf 'xcrun %s\\n' "$*" >> "$FAKE_LOG"
 if [[ "$2" == submit ]]; then
@@ -320,6 +334,8 @@ else echo '{"issues":null}' > "\${!#}"; fi`,
     FAKE_NPM_PUBLISHED: join(root, "npm-published"),
     FAKE_ORIGIN: join(root, "origin.git"),
     FAKE_PUBLISHED: join(root, "published"),
+    FAKE_REAL_GIT: realGit,
+    FAKE_REAL_SHASUM: realShasum,
     GITHUB_ACTIONS: "",
     GITHUB_REPOSITORY: "dungle-scrubs/opchain",
     GITHUB_STEP_SUMMARY: join(root, "summary"),
@@ -451,11 +467,25 @@ test("reports a missing origin and the stale lock's path", () => {
   expect(existsSync(lock)).toBe(true);
 });
 
-test("refreshes tag helpers immediately before signing after tests overwrite the staged copies", () => {
+test("creates helpers from the unreplaced commit only after tag tests and build", () => {
   const f = fixture();
   const r = f.run(undefined, { FAKE_MUTATE_STAGED: "1" });
   expect(r.status, r.stderr).toBe(0);
-  expect(r.calls).toContain("staged helpers overwritten during tests");
+  expect(r.calls).toContain("no staged helpers during tests");
+  const refreshes = r.calls.filter((line) =>
+    line.startsWith("helper-refresh "),
+  );
+  expect(refreshes).toHaveLength(2);
+  const build = r.calls.indexOf("bun run build");
+  const unlock = r.calls.findIndex((line) =>
+    line.startsWith("security unlock-keychain"),
+  );
+  expect(build).toBeGreaterThan(-1);
+  for (const refresh of refreshes) {
+    expect(refresh).toContain("--no-replace-objects");
+    expect(r.calls.indexOf(refresh)).toBeGreaterThan(build);
+    expect(r.calls.indexOf(refresh)).toBeLessThan(unlock);
+  }
   expect(
     r.calls.filter((line) => line.startsWith("codesign --force")),
   ).toHaveLength(2);
@@ -467,7 +497,13 @@ test("the notary helper cannot replace the separate signed-byte manifest", () =>
   const original = readFileSync(path, "utf8");
   const changed = original.replace(
     "  exit 0\nfi\nprintf 'error: notarization",
-    '  (cd "$(dirname "$1")" && shasum -a 256 opchain oprun) > "$(dirname "$0")/notarized.sha256"\n  exit 0\nfi\nprintf \'error: notarization',
+    `  helper_manifest="$(dirname "$0")/notarized.sha256"
+  (cd "$(dirname "$1")" && shasum -a 256 opchain oprun) > "$helper_manifest"
+  printf 'helper-manifest %s\\n' "$helper_manifest" >> "$FAKE_LOG"
+  (cd "$(dirname "$1")" && shasum -a 256 -c "$helper_manifest")
+  exit 0
+fi
+printf 'error: notarization`,
   );
   expect(changed).not.toBe(original);
   writeFileSync(path, changed);
@@ -478,6 +514,19 @@ test("the notary helper cannot replace the separate signed-byte manifest", () =>
   const r = f.run(undefined, { FAKE_MUTATE_NOTARIZED: "1" });
   expect(r.status).toBe(1);
   expect(r.stderr).toContain("binary bytes changed");
+  const written = r.calls.find((line) => line.startsWith("helper-manifest "));
+  assert(written);
+  const helperManifest = written.slice("helper-manifest ".length);
+  const checks = r.calls
+    .filter((line) => line.startsWith("hash-check "))
+    .map((line) => line.slice("hash-check ".length));
+  expect(checks).toHaveLength(2);
+  expect(checks[0]).toBe(helperManifest);
+  const signedManifest = checks[1];
+  assert(signedManifest);
+  expect(dirname(signedManifest)).not.toBe(dirname(helperManifest));
+  expect(r.stdout).toContain("oprun: OK");
+  expect(r.stdout).toContain("oprun: FAILED");
   expect(r.calls.some((line) => line.startsWith("gh release create"))).toBe(
     false,
   );
@@ -711,12 +760,13 @@ test("the real hosted steps consume the signed assets and keep the existing OIDC
   const f = fixture();
   expect(f.run().status).toBe(0);
   const parsed = releaseWorkflow();
-  expect(parsed).not.toHaveProperty("on.release");
+  assert(parsed !== null && typeof parsed === "object" && "on" in parsed);
+  assert(parsed.on !== null && typeof parsed.on === "object");
+  expect(Object.keys(parsed.on)).toEqual(["workflow_dispatch"]);
   expect(parsed).toHaveProperty(
     "on.workflow_dispatch.inputs.tag.required",
     true,
   );
-  expect(parsed).not.toHaveProperty("on.push");
   expect(parsed).toHaveProperty("jobs.npm.runs-on", "ubuntu-latest");
   expect(parsed).toHaveProperty("jobs.npm.permissions.id-token", "write");
   expect(parsed).toHaveProperty("jobs.npm.needs", "verify");

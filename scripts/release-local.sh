@@ -62,11 +62,8 @@ git -C "$root" merge-base --is-ancestor "$commit" refs/remotes/origin/main || fa
 git -C "$root" archive "$commit" | tar -x -C "$work"
 version="$(jq -r .version "$work/package.json")"
 [[ "$tag" == "v$version" ]] || fail 'tag does not match the tagged package.json version'
-helpers="$(mktemp -d)"
 for script in sign-macos.sh notarize-macos.sh; do
   [[ -f "$work/scripts/$script" && ! -L "$work/scripts/$script" ]] || fail "tag is missing regular scripts/$script"
-  cp "$work/scripts/$script" "$helpers/$script"
-  chmod 700 "$helpers/$script"
 done
 if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
   fail 'a release or draft already exists for this tag; inspect it before retrying'
@@ -83,11 +80,10 @@ team="$(gh api "repos/$repo/actions/variables/APPLE_TEAM_ID" --jq .value)"
   bun run test:integration
   bun run build
 ) >&2
-# Recreate helpers from the immutable commit after all tag-controlled build steps.
-rm -rf "$helpers"
+# Create helpers from the immutable commit after all tag-controlled build steps.
 helpers="$(mktemp -d)"
 for script in sign-macos.sh notarize-macos.sh; do
-  git -C "$root" show "$commit:scripts/$script" > "$helpers/$script"
+  git --no-replace-objects -C "$root" show "$commit:scripts/$script" > "$helpers/$script"
   chmod 700 "$helpers/$script"
 done
 # The CLI prompts for the password instead of putting it in argv or the environment.
@@ -133,4 +129,4 @@ if ! gh workflow run release.yml --repo "$repo" --ref main -f "tag=$tag"; then
   printf 'Retry: gh workflow run release.yml --repo %s --ref main -f tag=%s\n' "$repo" "$tag" >&2
   exit 1
 fi
-printf 'Released %s from %s. npm publishing was dispatched on main; the run URL is shown above.\n' "$tag" "$commit"
+printf 'Released %s from %s. npm publishing was dispatched on main; gh prints the run URL above when available.\n' "$tag" "$commit"

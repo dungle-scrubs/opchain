@@ -79,20 +79,32 @@ user -s`.
 The local command reads the existing repository variables
 `MACOS_SIGNING_IDENTITY` and `APPLE_TEAM_ID` through your authenticated `gh` CLI.
 The old Actions signing secrets are unused. No new npm token is needed. The
-existing trusted publisher must be narrowed to the `npm-publish` environment
-before the first release.
+existing trusted publisher must be replaced with one bound to the `npm-publish`
+environment before the first release.
 
 ### One-time publishing protection
 
 After this PR is merged, Kevin configures these settings before releasing:
 
-1. In the GitHub repository's Settings > Environments, create `npm-publish`.
-   Under Deployment branches and tags, choose Selected branches and tags and
-   add only the branch `main`. Do not allow tags or other branches.
-2. In npm's settings for `@dungle-scrubs/opchain`, edit its existing GitHub
-   trusted publisher: repository `dungle-scrubs/opchain`, workflow `release.yml`,
-   environment `npm-publish`. Keep direct publishing allowed. Update the
-   existing record rather than leaving an unrestricted publisher alongside it.
+1. Before any dispatch, create `npm-publish` in the GitHub repository's
+   Settings > Environments. Under Deployment branches and tags, choose Selected
+   branches and tags and add only the branch `main`. Do not allow tags or other
+   branches. A run that names a missing environment creates it without protection.
+2. Right before the first real release, replace the npm trusted publisher.
+   Existing connections cannot be edited in place. With npm 11.15.0 or later,
+   list the publisher, then replace `<id from list>` with its ID below. Stop if
+   any command fails; revocation must succeed before creating the scoped publisher.
+
+```bash
+npm trust list @dungle-scrubs/opchain
+npm trust revoke @dungle-scrubs/opchain --id '<id from list>' &&
+  npm trust github @dungle-scrubs/opchain --file release.yml \
+    --repo dungle-scrubs/opchain --environment npm-publish --allow-publish
+```
+
+A new publisher must complete its first successful publish within 2 days or it
+expires. If it expires, revoke and recreate it before publishing. Do not leave
+an unscoped publisher active. See [npm's trusted-publisher setup and expiry rules](https://docs.npmjs.com/trusted-publishers/).
 
 The `environment: npm-publish` line is inert as a security boundary until both
 settings are configured. The line alone does not restrict a workflow on another
@@ -145,7 +157,7 @@ and `dist/oprun` for Apple silicon Macs, with no runtime dependencies.
 
 After the local command uploads all signed artifacts to a draft release, it
 publishes the draft, then dispatches `main`'s `release.yml` with the published
-tag as input. The command prints the created workflow run URL. The publishing
+tag as input. `gh` prints the created workflow run URL when available. The publishing
 workflow has only a `workflow_dispatch` trigger, so a release event cannot run
 the tag's copy of the workflow. The dispatch starts a `macos-15` verification
 job with a 15-minute timeout. It requires the tag commit to be on main, checks each archive
@@ -173,14 +185,6 @@ Use the same dispatch to retry a failed hosted publication. It re-verifies the
 published binaries before npm; an unpublished draft is refused. Manual dispatch
 publishes to npm and is not a signing dry run.
 
-The trusted publisher is configured once, after the package exists, with npm
-11.15.0 or later:
-
-```bash
-npm trust github @dungle-scrubs/opchain --file release.yml \
-  --repo dungle-scrubs/opchain --allow-publish
-```
-
 ### Release from the Mini
 
 First merge a version bump through a pull request. From an up-to-date Opchain
@@ -196,10 +200,10 @@ bun run release:local "$opchain_tag"
 The command fetches the tag and main from `dungle-scrubs/opchain`, requires the
 tagged commit to be part of main, checks the tagged package version, and builds
 that immutable commit in a temporary directory. Before dependency installation,
-it copies the tag's signing and notarization helpers into a separate temporary
-directory. Immediately after the tests and build, it recreates both helpers
-from the immutable Git commit before unlocking the signing keychain. This also
-replaces staged helpers modified while the tests ran.
+it checks that the tag's signing and notarization helpers are regular files,
+not symlinks. After the tests and build, it creates both helpers in a separate
+temporary directory from the immutable Git commit, with replacement objects
+disabled, immediately before unlocking the signing keychain.
 
 It runs lint, types, unit and integration tests before building and signing.
 After signing it records both binary hashes in a separate temporary directory
