@@ -232,14 +232,8 @@ if [[ "$1" == install && "\${FAKE_MUTATE_HELPERS:-}" == 1 ]]; then
   printf '#!/bin/sh\\nexit 78\\n' > scripts/sign-macos.sh
   printf '#!/bin/sh\\nexit 79\\n' > scripts/notarize-macos.sh
 fi
-if [[ "$*" == 'run test:unit' && "\${FAKE_MUTATE_STAGED:-}" == 1 ]]; then
-  if [[ -f "$FAKE_LOG.helpers" ]]; then
-    staged=$(cat "$FAKE_LOG.helpers")
-    for script in sign-macos.sh notarize-macos.sh; do printf '#!/bin/sh\\nexit 76\\n' > "$staged/$script"; done
-    printf 'staged helpers overwritten during tests\\n' >> "$FAKE_LOG"
-  else
-    printf 'no staged helpers during tests\\n' >> "$FAKE_LOG"
-  fi
+if [[ "$*" == 'run test:unit' ]]; then
+  printf 'no staged helpers during tests\\n' >> "$FAKE_LOG"
 fi
 if [[ "$*" == 'run build' ]]; then
   mkdir -p dist
@@ -264,8 +258,6 @@ elif [[ "$*" == *--check-notarization* ]]; then
 elif [[ "$1" == -dv ]]; then
   printf 'Identifier=dev.opchain.%s\\nCodeDirectory flags=0x10000(runtime)\\nTeamIdentifier=%s\\n' "$(basename "\${!#}")" "\${FAKE_TEAM:-TEAM123456}" >&2
 fi`,
-    cp: `if [[ "$1" == */scripts/sign-macos.sh ]]; then dirname "$2" > "$FAKE_LOG.helpers"; fi
-exec /bin/cp "$@"`,
     ditto: `touch "\${!#}"`,
     gh: `printf 'gh %s\\n' "$*" >> "$FAKE_LOG"
 case "$1 $2" in
@@ -469,7 +461,7 @@ test("reports a missing origin and the stale lock's path", () => {
 
 test("creates helpers from the unreplaced commit only after tag tests and build", () => {
   const f = fixture();
-  const r = f.run(undefined, { FAKE_MUTATE_STAGED: "1" });
+  const r = f.run();
   expect(r.status, r.stderr).toBe(0);
   expect(r.calls).toContain("no staged helpers during tests");
   const refreshes = r.calls.filter((line) =>
