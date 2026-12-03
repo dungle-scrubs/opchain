@@ -159,7 +159,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/notary-api-key.p8"
 
   npm:
-    # npm's provenance check accepts only GitHub-hosted runners, so staging
+    # npm's provenance check accepts only GitHub-hosted runners, so publishing
     # runs here, from the signed and notarized binaries the release job
     # attached to the GitHub release (ubuntu is allowed; the guard bans hosted
     # macOS only).
@@ -209,24 +209,19 @@ jobs:
             exit 1
           fi
 
-      - name: Stage npm release
+      - name: Publish npm release
         if: github.event_name == 'push'
         env:
           NPM_CONFIG_IGNORE_SCRIPTS: "true"
         run: |
           set -o pipefail
-          npm stage publish . 2>&1 | tee "$RUNNER_TEMP/npm-stage.log"
+          npm publish --provenance --access public 2>&1 | tee "$RUNNER_TEMP/npm-publish.log"
           {
             echo "## npm"
             echo
-            echo "Staged @dungle-scrubs/opchain@${GITHUB_REF_NAME#v}. Approve it with:"
-            echo
-            echo '```bash'
-            echo "npm stage list @dungle-scrubs/opchain"
-            echo "npm stage approve <stage-id>"
-            echo '```'
+            echo "Published @dungle-scrubs/opchain@${GITHUB_REF_NAME#v}."
             echo
             echo '```text'
-            cat "$RUNNER_TEMP/npm-stage.log"
+            cat "$RUNNER_TEMP/npm-publish.log"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

@@ -7,7 +7,7 @@ This document covers the current local packaging flow for opchain.
 Implemented now:
 
 - compiled Bun binary build
-- npm package `@dungle-scrubs/opchain`, staged by the release workflow and approved by the owner
+- npm package `@dungle-scrubs/opchain`, published by the release workflow
 - local install into `~/.local/bin/opchain`
 - `doctor` reports binary path and config path
 - package metadata for release-readiness review
@@ -105,24 +105,20 @@ OPCHAIN_CODESIGN_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" bun run 
 The package `@dungle-scrubs/opchain` ships the signed, notarized `dist/opchain`
 and `dist/oprun` for Apple silicon Macs, with no runtime dependencies.
 
-The release workflow stages each `v*` release through npm trusted publishing
+The release workflow publishes each `v*` release through npm trusted publishing
 (OIDC, no token). npm's provenance check accepts only GitHub-hosted runners, so
-a second job on `ubuntu-latest` stages the package from the signed, notarized
+a second job on `ubuntu-latest` publishes the package from the signed, notarized
 binaries attached to the GitHub release, after checking their SHA-256 sums. If
-that job fails, re-run only it from the Actions page. A staged version is not public until the owner approves it
-with npm 2FA:
-
-```bash
-npm stage list @dungle-scrubs/opchain
-npm stage approve <stage-id>
-```
+that job fails, re-run only it from the Actions page. Kevin chose direct
+publishing over owner-approved staging on 2026-12-03, matching his other
+packages.
 
 The trusted publisher is configured once, after the package exists, with npm
 11.15.0 or later:
 
 ```bash
 npm trust github @dungle-scrubs/opchain --file release.yml \
-  --repo dungle-scrubs/opchain --allow-stage-publish
+  --repo dungle-scrubs/opchain --allow-publish
 ```
 
 Each release: set `version` in `package.json` in a pull request, merge it, then
@@ -144,7 +140,7 @@ push the tag `v<version>`. The workflow refuses a tag that does not match.
 ## Distribution dry run
 
 The package is MIT-licensed. The release workflow checks these contents before it
-stages a release.
+publishes a release.
 
 After building binaries, inspect the package contents with:
 
