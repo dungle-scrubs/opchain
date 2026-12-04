@@ -223,7 +223,9 @@ async function superviseOpRun(
         continue;
       }
       const endedMs = performance.now();
-      const recorded = recordExit(state, startedMs, endedMs, secondMs);
+      // However long it took, an op run that ends without the mark is a
+      // failed read, so its delays only grow.
+      const recorded = recordExit(state, endedMs, endedMs, secondMs);
       state = recorded.state;
       process.stderr.write(
         `opchain --supervise: op run ended with ${result.exitCode} after ${formatDuration(endedMs - startedMs, secondMs)}; reading again in ${formatDuration(recorded.delayMs, secondMs)}.\n`,

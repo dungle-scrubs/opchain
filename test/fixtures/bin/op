@@ -68,6 +68,10 @@ if [[ -n "${OPCHAIN_TEST_OP_RUN_FAILS_FILE:-}" && "${1:-}" == "run" ]]; then
   remaining="$(cat "$OPCHAIN_TEST_OP_RUN_FAILS_FILE")"
   if (( remaining > 0 )); then
     printf '%s\n' "$(( remaining - 1 ))" > "$OPCHAIN_TEST_OP_RUN_FAILS_FILE"
+    # A slow refusal, when asked for: seconds to wait before failing.
+    if [[ -n "${OPCHAIN_TEST_OP_RUN_FAIL_AFTER:-}" ]]; then
+      sleep "$OPCHAIN_TEST_OP_RUN_FAIL_AFTER"
+    fi
     printf '[ERROR] Too many requests\n' >&2
     exit "${OPCHAIN_TEST_OP_RUN_FAIL_CODE:-1}"
   fi

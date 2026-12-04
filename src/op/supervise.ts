@@ -11,7 +11,8 @@
 import type { SplitRun } from "./run-env.ts";
 
 /** The internal command the supervise child runs as, inside `op run`. */
-export const SUPERVISE_CHILD_COMMAND = "__supervise-child";
+// It starts with `-`, which no identity name may, so it never takes an identity's place.
+export const SUPERVISE_CHILD_COMMAND = "--supervise-child";
 
 /** Delays and windows, in seconds of the policy's time unit. */
 const FIRST_DELAY_SECONDS = 30;

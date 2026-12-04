@@ -36,7 +36,7 @@ These flags apply only to `op` commands and must appear before the `op` token. O
 | `--allow-env-token` | Let `OPCHAIN_TOKEN_OVERRIDE` supply the token for this invocation. |
 | `--allow-reveal` | Run an `op` command that prints secret values. Interactive terminal only. |
 | `--pass-token` | Let an `op run` program see the service-account token. |
-| `--supervise` | Keep an `op run` program running on one read: restart it on every exit with growing delays, and read again only after 6 h of failing. `op run` only, with the program after `--`. See [Supervised op run](#supervised-op-run). |
+| `--supervise` | Keep an `op run` program running on one read: restart it on every exit with growing delays, and read again after 6 h of failing, or, with the same delays, after a read fails. `op run` only, with the program after `--`. See [Supervised op run](#supervised-op-run). |
 | `--value-fd <fd>` | Relay `op read`'s value to inherited descriptor `<fd>` instead of stdout. Requires `--read`; the relay grammar and descriptor checks apply. |
 
 ## Profile resolution
@@ -148,7 +148,7 @@ An ambient `OP_SERVICE_ACCOUNT_TOKEN` in the parent environment is stripped from
 `opchain <identity> --read --supervise op run [flags] -- <program>` (or
 `--write`) runs `op run`
 with opchain's own loop, the supervise child, in front of the program:
-`op run ... -- opchain __supervise-child --second-ms 1000 --refresh-file <mark> --token strip -- <program>`.
+`op run ... -- opchain --supervise-child --second-ms 1000 --refresh-file <mark> --token strip -- <program>`.
 `op run` injects the env file's values into the supervise child once, and the
 child passes them to each start of the program. Unless `--pass-token` is
 given (`--token pass`), the child first removes `OP_SERVICE_ACCOUNT_TOKEN`
@@ -166,9 +166,11 @@ any env file, so no such file can put the token back.
   from a delay past the 6 h mark, for example after being suspended, does
   the same without starting the program again. Finding the mark, opchain
   starts `op run` again at once, which reads the secrets again.
-- When `op run` ends without the mark, whatever its exit code, for example a
-  refused or rate-limited read, opchain waits out the same delays before the
-  next read.
+- When `op run` ends without the mark, whatever its exit code and however
+  long it ran, for example a refused or rate-limited read, opchain waits out
+  the same delays before the next read, each longer than the last.
+- An executable file with no `#!` line runs through `/bin/sh`, as a plain
+  `op run` starts it.
 - SIGTERM, SIGINT and SIGHUP reach the program. Nothing restarts, and opchain
   exits with the program's code, or 128 plus the signal number when the
   signal arrives during a delay.
@@ -176,10 +178,11 @@ any env file, so no such file can put the token back.
   how it ended, with its exit code (127 when it could not start), how long
   it ran, and the plan made at that exit: the delay before it restarts, or
   before the secrets are read again. A child that wakes past the 6 h mark
-  reads again in place of the planned restart, without another line. Each
+  reads again in place of the planned restart and writes one more line saying so. Each
   `op run` that ends without the mark writes one line the same way. An exit after a stop signal writes none: opchain ends with it. The
   lines carry no argument and no environment value.
-- `__supervise-child` is internal: opchain runs it before reading config or
+- `--supervise-child` is internal (it starts with `-`, so no identity name
+  can collide with it): opchain runs it before reading config or
   the Keychain, and it refuses a command line that does not have the shape
   above. The compiled binary always uses 1000 ms seconds, whatever
   `--second-ms` says.

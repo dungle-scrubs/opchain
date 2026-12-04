@@ -45,6 +45,28 @@ function prepareEnvironment(passToken: boolean): void {
 }
 
 /**
+ * Starts the program. An executable file with no `#!` line runs through
+ * `/bin/sh`, as `execvp` and a plain `op run` start it.
+ *
+ * @param command - The program.
+ * @param args - Its arguments.
+ * @returns {ReturnType<typeof spawn>} The started process.
+ */
+function startProgram(
+  command: string,
+  args: readonly string[],
+): ReturnType<typeof spawn> {
+  try {
+    return spawn(command, args, { stdio: "inherit" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOEXEC") {
+      throw error;
+    }
+    return spawn("/bin/sh", [command, ...args], { stdio: "inherit" });
+  }
+}
+
+/**
  * Runs the program once, with stop signals forwarded to it.
  *
  * @param program - The program and its arguments.
@@ -66,7 +88,7 @@ function runProgram(
     };
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(command, args, { stdio: "inherit" });
+      child = startProgram(command, args);
     } catch (error) {
       notStarted((error as NodeJS.ErrnoException).code);
       return;
@@ -93,6 +115,22 @@ function runProgram(
       });
     });
   });
+}
+
+/**
+ * How long the program has failed by `nowMs`, as the log line says it.
+ *
+ * @param state - Current state.
+ * @param nowMs - Now, on the same clock as the state.
+ * @param secondMs - Milliseconds in one policy second.
+ * @returns {string} For example `6h`.
+ */
+function failingFor(
+  state: SuperviseState,
+  nowMs: number,
+  secondMs: number,
+): string {
+  return formatDuration(nowMs - (state.failingSinceMs ?? nowMs), secondMs);
 }
 
 /**
@@ -145,22 +183,25 @@ export async function runSuperviseChild(
       state = recorded.state;
       const next = nextStart(state, endedMs, recorded.delayMs, secondMs);
       const wait = formatDuration(next.delayMs, secondMs);
-      const failing = formatDuration(
-        endedMs + next.delayMs - (state.failingSinceMs ?? endedMs),
-        secondMs,
-      );
+      const plan = next.refresh
+        ? `it will have failed for ${failingFor(state, endedMs + next.delayMs, secondMs)}, so reading the secrets again in ${wait}`
+        : `restarting in ${wait}`;
       process.stderr.write(
-        `${PREFIX} the program ${exit.description} after ${formatDuration(endedMs - startedMs, secondMs)}; ${
-          next.refresh
-            ? `it will have failed for ${failing}, so reading the secrets again in ${wait}`
-            : `restarting in ${wait}`
-        }.\n`,
+        `${PREFIX} the program ${exit.description} after ${formatDuration(endedMs - startedMs, secondMs)}; ${plan}.\n`,
       );
       const stopSignal = await stops.sleep(next.delayMs);
       if (stopSignal !== undefined) {
         return 128 + signalNumber(stopSignal);
       }
-      if (next.refresh || refreshDue(state, performance.now(), secondMs)) {
+      if (next.refresh) {
+        return refresh(refreshFile);
+      }
+      // A child suspended in the delay can wake past the 6 h mark.
+      const wokeMs = performance.now();
+      if (refreshDue(state, wokeMs, secondMs)) {
+        process.stderr.write(
+          `${PREFIX} the program has failed for ${failingFor(state, wokeMs, secondMs)}; reading the secrets again now instead of restarting.\n`,
+        );
         return refresh(refreshFile);
       }
     }

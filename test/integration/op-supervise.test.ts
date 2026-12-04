@@ -253,6 +253,23 @@ describe("op run --supervise", () => {
     rmSync(failsDir, { recursive: true, force: true });
   }, 30_000);
 
+  test("a slow failed read still counts as a failure, so the next delay doubles", async () => {
+    const failsDir = mkdtempSync(join(tmpdir(), "opchain-slow-fails-"));
+    const failsFile = join(failsDir, "n");
+    writeFileSync(failsFile, "2\n");
+    // At 1 ms per second a 10 min run lasts 600 ms; each refusal takes 700 ms.
+    const run = startSupervised(FAILS_TWICE.replace("-ge 3", "-ge 1"), 1, {
+      env: {
+        OPCHAIN_TEST_OP_RUN_FAILS_FILE: failsFile,
+        OPCHAIN_TEST_OP_RUN_FAIL_AFTER: "0.7",
+      },
+    });
+    await waitUntil(up(run), 20_000);
+    expect(run.stderr()).toMatch(/reading again in 30s\.$/m);
+    expect(run.stderr()).toMatch(/reading again in 60s\.$/m);
+    rmSync(failsDir, { recursive: true, force: true });
+  }, 30_000);
+
   test("reads the secrets again only after the program has failed for 6 h", async () => {
     // One policy second is 1 ms here, so 6 h of failing takes 21.6 s.
     // Each start of the program notes when it began, on the fixture's clock.
@@ -306,9 +323,19 @@ describe("op run --supervise", () => {
         HOME: dir,
         OPCHAIN_OP_PATH: OP_FIXTURE,
         OPCHAIN_SECURITY_PATH: SECURITY_FIXTURE,
-        OPCHAIN_TEST_OP_CALLS_LOG: join(dir, "op-calls.log"),
+        // Written by every op call, before the fixture answers any command.
+        OPCHAIN_TEST_OP_LOG: join(dir, "op-calls.log"),
         OPCHAIN_TEST_SECURITY_TOKEN: "fake-token-123",
       });
+
+    // An identity-like word is never taken for the internal command.
+    const identityLike = runCli(
+      ["__supervise-child", "--read", "op", "vault", "list"],
+      {
+        HOME: dir,
+      },
+    );
+    expect(identityLike.stderr).not.toContain("internal command line");
 
     const notRun = opchain(["--supervise", "op", "vault", "list"]);
     expect(notRun.status).toBe(1);
@@ -329,7 +356,7 @@ describe("op run --supervise", () => {
 });
 
 describe("the supervise child", () => {
-  /** Starts `opchain __supervise-child` directly with a fake token in its environment. */
+  /** Starts `opchain --supervise-child` directly with a fake token in its environment. */
   function startChild(args: readonly string[]): {
     readonly exited: Promise<number | null>;
     readonly proc: ChildProcess;
@@ -338,7 +365,7 @@ describe("the supervise child", () => {
     const dir = mkdtempSync(join(tmpdir(), "opchain-supervise-child-"));
     const proc = spawn(
       process.execPath,
-      ["run", ENTRY, "__supervise-child", ...args],
+      ["run", ENTRY, "--supervise-child", ...args],
       {
         env: {
           ...process.env,
@@ -390,14 +417,47 @@ describe("the supervise child", () => {
     // until well past the 6 h mark (21.6 s after the first start).
     await waitUntil(() => child.stderr().includes("restarting in 30m"), 20_000);
     child.proc.kill("SIGSTOP");
-    const before = startCount();
-    await sleep(23_000);
-    child.proc.kill("SIGCONT");
+    let before: number;
+    try {
+      before = startCount();
+      await sleep(23_000);
+    } finally {
+      child.proc.kill("SIGCONT");
+    }
     expect(await child.exited).toBe(0);
     expect(startCount()).toBe(before);
+    expect(child.stderr()).toMatch(
+      /^opchain --supervise: the program has failed for \d+[smh]; reading the secrets again now instead of restarting\.$/m,
+    );
     expect(existsSync(join(out, "mark"))).toBe(true);
     rmSync(out, { recursive: true, force: true });
   }, 60_000);
+
+  test("an executable file with no #! line runs through /bin/sh", async () => {
+    const out = mkdtempSync(join(tmpdir(), "opchain-no-shebang-"));
+    const script = join(out, "script");
+    writeFileSync(
+      script,
+      `echo "ran $1" > "${out}/seen"\nkill -TERM $PPID\nsleep 1\n`,
+      {
+        mode: 0o755,
+      },
+    );
+    const child = startChild([
+      "--second-ms",
+      "10",
+      "--refresh-file",
+      join(out, "mark"),
+      "--token",
+      "strip",
+      "--",
+      script,
+      "arg",
+    ]);
+    expect(await child.exited).toBe(143);
+    expect(readFileSync(join(out, "seen"), "utf8")).toBe("ran arg\n");
+    rmSync(out, { recursive: true, force: true });
+  }, 30_000);
 
   test("a program that cannot start is logged with 127, and the refresh mark's folder is made again", async () => {
     const out = mkdtempSync(join(tmpdir(), "opchain-not-started-"));
