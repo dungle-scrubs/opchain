@@ -58,6 +58,20 @@ if [[ "${1:-}" == "inject" ]]; then
   exit 0
 fi
 
+if [[ -n "${OPCHAIN_TEST_OP_CALLS_LOG:-}" ]]; then
+  printf '%s\n' "${1:-}" >> "$OPCHAIN_TEST_OP_CALLS_LOG"
+fi
+
+if [[ -n "${OPCHAIN_TEST_OP_RUN_FAILS_FILE:-}" && "${1:-}" == "run" ]]; then
+  # A read the account refuses: the file holds how many runs still fail.
+  remaining="$(cat "$OPCHAIN_TEST_OP_RUN_FAILS_FILE")"
+  if (( remaining > 0 )); then
+    printf '%s\n' "$(( remaining - 1 ))" > "$OPCHAIN_TEST_OP_RUN_FAILS_FILE"
+    printf '[ERROR] Too many requests\n' >&2
+    exit 1
+  fi
+fi
+
 if [[ "${OPCHAIN_TEST_OP_RUN_EXEC:-}" == "1" ]]; then
   has_run=0
   for arg in "$@"; do

@@ -81,11 +81,14 @@ describe("buildProgram", () => {
     const helpText = buildProgram().helpInformation();
 
     expect(helpText).toContain(
-      "<identity> [--profile <name>|--read|--write] [--allow-env-token] [--allow-reveal] [--pass-token] [--value-fd <fd>] op <args...>",
+      "<identity> [--profile <name>|--read|--write] [--allow-env-token] [--allow-reveal] [--pass-token] [--supervise] [--value-fd <fd>] op <args...>",
     );
     expect(helpText).toContain("Identity-scoped commands:");
     expect(helpText).toContain(
       "--pass-token      Let an op run program see the service-account token (for programs that call op).",
+    );
+    expect(helpText).toContain(
+      "--supervise       Keep an op run program running on one read: restart it with growing delays.",
     );
     expect(helpText).toContain(
       "--allow-reveal    Run an op command that prints secret values (interactive terminal only).",

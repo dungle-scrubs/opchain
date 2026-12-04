@@ -16,6 +16,7 @@ function grammarInput(
     readonly allowReveal?: boolean;
     readonly hasRead?: boolean;
     readonly passToken?: boolean;
+    readonly supervise?: boolean;
   } = {},
 ): Parameters<typeof validateRelayCommand>[0] {
   return {
@@ -23,6 +24,7 @@ function grammarInput(
     hasRead: overrides.hasRead ?? true,
     opArgs,
     passToken: overrides.passToken ?? false,
+    supervise: overrides.supervise ?? false,
   };
 }
 
@@ -112,6 +114,14 @@ describe("relay command grammar", () => {
     expect(
       validateRelayCommand(
         grammarInput(["read", "op://V/I/f"], { allowReveal: true }),
+      ),
+    ).toEqual({ check: "grammar" });
+  });
+
+  test("refuses --supervise alongside --value-fd", () => {
+    expect(
+      validateRelayCommand(
+        grammarInput(["read", "op://V/I/f"], { supervise: true }),
       ),
     ).toEqual({ check: "grammar" });
   });

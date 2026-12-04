@@ -71,6 +71,14 @@ the caller's environment minus every variable whose name starts with `OP_` or
 caller's environment can redirect `op` or supply a token. The program still
 starts without the service-account token unless `--pass-token` is given.
 
+With `--supervise`, `op run` starts opchain's supervise child in the
+program's place, through the same token-stripping `/usr/bin/env`. The child
+holds the injected values in its environment for as long as it runs and
+passes that environment to each start of the program, the same values the
+program would hold under a plain `op run`. It never prints an environment
+value or a program argument, and it runs before config and Keychain access,
+so it can resolve no token.
+
 ### `auto` mode is fail-closed
 
 `auto` is not a write detector.

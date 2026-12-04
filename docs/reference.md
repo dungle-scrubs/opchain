@@ -36,6 +36,7 @@ These flags apply only to `op` commands and must appear before the `op` token. O
 | `--allow-env-token` | Let `OPCHAIN_TOKEN_OVERRIDE` supply the token for this invocation. |
 | `--allow-reveal` | Run an `op` command that prints secret values. Interactive terminal only. |
 | `--pass-token` | Let an `op run` program see the service-account token. |
+| `--supervise` | Keep an `op run` program running on one read: restart it on every exit with growing delays, and read again only after 6 h of failing. `op run` only, with the program after `--`. See [Supervised op run](#supervised-op-run). |
 | `--value-fd <fd>` | Relay `op read`'s value to inherited descriptor `<fd>` instead of stdout. Requires `--read`; the relay grammar and descriptor checks apply. |
 
 ## Profile resolution
@@ -142,6 +143,30 @@ receives only the item values it needs:
 
 An ambient `OP_SERVICE_ACCOUNT_TOKEN` in the parent environment is stripped from every `op` child and replaced with the Keychain-resolved token. Ambient env tokens participate in resolution only when `--allow-env-token` is passed and `OPCHAIN_TOKEN_OVERRIDE` is set.
 
+## Supervised op run
+
+`opchain <identity> --supervise op run [flags] -- <program>` runs `op run`
+with opchain's own loop, the supervise child, in front of the program:
+`op run ... -- /usr/bin/env -u OP_SERVICE_ACCOUNT_TOKEN ... opchain __supervise-child --second-ms 1000 -- <program>`.
+`op run` injects the env file's values into the supervise child once, and the
+child passes them to each start of the program.
+
+- The program restarts after every exit, exit 0 included. The first delay is
+  30 s; each later one doubles, up to 30 min. A run of 10 min or more starts
+  the delays over.
+- After 6 h of failing, the supervise child exits 75 and opchain starts
+  `op run` again at once, which reads the secrets again.
+- When `op run` ends any other way, for example a refused or rate-limited
+  read, opchain waits out the same delays before the next read.
+- SIGTERM, SIGINT and SIGHUP reach the program. Nothing restarts, and opchain
+  exits with the program's code, or 128 plus the signal number when the
+  signal arrives during a delay.
+- Each restart and each new read writes one `opchain --supervise:` line to
+  stderr: how the program or `op run` ended, how long it ran, and the next
+  delay. The lines carry no argument and no environment value.
+- `__supervise-child` is internal: opchain runs it before reading config, and
+  it refuses any command line opchain does not build.
+
 ## oprun
 
 `oprun <command>` runs `<command>` through `opchain <identity> --profile <profile> op run --env-file <file> -- <command>`.
@@ -189,6 +214,7 @@ then selects that profile explicitly.
 | `OPCHAIN_OP_PATH` | `op` | `op` executable path override. |
 | `OPCHAIN_SECURITY_PATH` | `/usr/bin/security` | `security` executable path override. |
 | `OPCHAIN_LEGACY_CONFIG_PATH`, `OPCHAIN_LEGACY_EXPIRES_PATH` | v1 paths | Legacy input paths for `migrate-v1`. |
+| `OPCHAIN_TEST_SUPERVISE_SECOND_MS` | `1000` | Milliseconds in one second of the `--supervise` delays. For the test suite. |
 
 The path overrides exist for the test suite and for pointing opchain at instrumented binaries.
 
@@ -198,6 +224,7 @@ The path overrides exist for the test suite and for pointing opchain at instrume
 - An `op` process ended by a signal exits 128 plus the signal number.
 - opchain's own refusals and errors exit 1. This includes reveal refusals, unknown identities or profiles, config errors, and the `op` timeout. In `--value-fd` relay mode every failure exits 1 with one `opchain: relay: ...` identifier on stderr; the child's own exit code is not propagated.
 - `op run` needs `--` before the program. Without it, opchain exits 1 and explains how to pass it, unless `--pass-token` is given.
+- `--supervise` on an `op` command other than `run`, or without a program after `--`, exits 1.
 
 While `op` runs, opchain forwards SIGTERM, SIGINT, and SIGHUP to the `op` process and waits for it to end, so Ctrl+C stops the delegated command instead of orphaning it.
 
