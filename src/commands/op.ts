@@ -225,7 +225,8 @@ export async function superviseOpRun(
   try {
     let state: SuperviseState = INITIAL_SUPERVISE_STATE;
     let nextEnv: RuntimeResult<NodeJS.ProcessEnv> = { ok: true, value: env };
-    // The first pass always runs op, so a stop during a delay reports a real run.
+    // What opchain reports when stopped before any op run has ended: a stop
+    // can land before the first spawn. Each finished run replaces it.
     let last: Extract<OpChildResult, { ok: true }> = {
       exitCode: 0,
       ok: true,
