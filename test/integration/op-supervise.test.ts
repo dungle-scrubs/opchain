@@ -152,11 +152,13 @@ function startSupervised(
 }
 
 // Counts its starts in $DIR/starts with the token it sees and, from its
-// third start on, stays up until a stop signal, which it answers with exit 42.
+// third start on, stays up until a stop signal: TERM exits 42, INT 43, HUP 44.
 const FAILS_TWICE = `
 printf '%s\\n' "\${OP_SERVICE_ACCOUNT_TOKEN:-absent}" >> "$DIR/starts"
 if [ "$(wc -l < "$DIR/starts")" -ge 3 ]; then
-  trap 'exit 42' TERM INT HUP
+  trap 'exit 42' TERM
+  trap 'exit 43' INT
+  trap 'exit 44' HUP
   touch "$DIR/up"
   while :; do sleep 0.1; done
 fi
@@ -181,14 +183,50 @@ describe("op run --supervise", () => {
     );
     expect(lines[1]).toMatch(/; restarting in 60s\.$/);
     expect(run.stderr()).not.toContain("fake-token-123");
+    // The lines carry no program argument.
+    expect(run.stderr()).not.toContain("wc -l");
   }, 30_000);
 
-  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+  test("restarts a program that exits 0, on the same read", async () => {
+    const run = startSupervised(
+      `echo x >> "$DIR/starts"; if [ "$(wc -l < "$DIR/starts")" -ge 3 ]; then touch "$DIR/up"; trap 'exit 0' TERM; while :; do sleep 0.1; done; fi; exit 0`,
+      10,
+    );
+    await waitUntil(up(run), 20_000);
+    expect(run.calls().map((call) => call.arg)).toEqual(["run"]);
+    expect(run.stderr()).toMatch(
+      /the program exited with 0 after \d+s; restarting in 30s\.$/m,
+    );
+  }, 30_000);
+
+  test("a stop while waiting to read again ends at once with 128 plus the signal", async () => {
+    const failsDir = mkdtempSync(join(tmpdir(), "opchain-fails-stop-"));
+    const failsFile = join(failsDir, "n");
+    writeFileSync(failsFile, "5\n");
+    const run = startSupervised("exit 0", 1_000, {
+      env: { OPCHAIN_TEST_OP_RUN_FAILS_FILE: failsFile },
+    });
+    await waitUntil(
+      () => run.stderr().includes("reading again in 30s"),
+      20_000,
+    );
+    const stoppedAt = Date.now();
+    run.proc.kill("SIGHUP");
+    expect(await run.exited).toBe(129);
+    expect(Date.now() - stoppedAt).toBeLessThan(5_000);
+    rmSync(failsDir, { recursive: true, force: true });
+  }, 30_000);
+
+  for (const [signal, status] of [
+    ["SIGTERM", 42],
+    ["SIGINT", 43],
+    ["SIGHUP", 44],
+  ] as const) {
     test(`${signal} reaches the program through op, and opchain exits with its code`, async () => {
       const run = startSupervised(FAILS_TWICE, 10, { op: OP_SIGNALS_FIXTURE });
       await waitUntil(up(run), 20_000);
       run.proc.kill(signal);
-      expect(await run.exited).toBe(42);
+      expect(await run.exited).toBe(status);
       expect(readFileSync(join(run.dir, "starts"), "utf8")).toBe(
         "absent\nabsent\nabsent\n",
       );
