@@ -8,6 +8,8 @@
  * delays before the next read.
  */
 
+import type { SplitRun } from "./run-env.ts";
+
 /** The internal command the supervise child runs as, inside `op run`. */
 export const SUPERVISE_CHILD_COMMAND = "__supervise-child";
 
@@ -152,13 +154,8 @@ export function selfCommand(): readonly string[] {
     : [process.execPath, "--no-env-file", Bun.main];
 }
 
-/** The parts of `op run [flags] -- <program...>` the supervised argv is built from. */
-export type SupervisedRun = {
-  /** `run` and its flags, up to and including `--`. */
-  readonly opRun: readonly string[];
-  readonly program: readonly [string, ...string[]];
-  readonly passToken: boolean;
-};
+/** The split `op run` the supervised argv is built from, and whether the program keeps the token. */
+export type SupervisedRun = SplitRun & { readonly passToken: boolean };
 
 /**
  * The `op` arguments that start the supervise child in front of the program.

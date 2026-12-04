@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
+import { APP_INTEGRATION_OFF, STRIPPED_TOKEN_VARIABLE } from "./run-env.ts";
 import {
   signalNumber,
   type StopWatch,
@@ -84,8 +85,8 @@ function parseChildArgs(argv: readonly string[]): ChildArgs | null {
  */
 function prepareEnvironment(passToken: boolean): void {
   if (!passToken) {
-    delete process.env.OP_SERVICE_ACCOUNT_TOKEN;
-    process.env.OP_BIOMETRIC_UNLOCK_ENABLED = "false";
+    delete process.env[STRIPPED_TOKEN_VARIABLE];
+    process.env[APP_INTEGRATION_OFF.name] = APP_INTEGRATION_OFF.value;
   }
 }
 

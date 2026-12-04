@@ -60,6 +60,25 @@ async function waitUntil(check: () => boolean, timeoutMs: number) {
 }
 
 /**
+ * Registers a started process for cleanup and collects its stderr and exit.
+ */
+function track(
+  proc: ChildProcess,
+  dir: string,
+): { readonly exited: Promise<number | null>; readonly stderr: () => string } {
+  started.push({ proc, dir });
+  let stderr = "";
+  proc.stderr?.on("data", (chunk: Buffer) => {
+    stderr += chunk.toString("utf8");
+  });
+  proc.stdout?.resume();
+  return {
+    exited: new Promise((resolve) => proc.once("close", resolve)),
+    stderr: () => stderr,
+  };
+}
+
+/**
  * Starts `opchain primary --read --supervise op run -- sh -c <script>` with a
  * fake op. The default fake runs the program itself in place of a real read;
  * `op-signals` runs it as a child and forwards stop signals, as op does.
@@ -108,15 +127,7 @@ function startSupervised(
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
-  started.push({ proc, dir });
-  let stderr = "";
-  proc.stderr?.on("data", (chunk: Buffer) => {
-    stderr += chunk.toString("utf8");
-  });
-  proc.stdout?.resume();
-  const exited = new Promise<number | null>((resolve) => {
-    proc.once("close", (status) => resolve(status));
-  });
+  const { exited, stderr } = track(proc, dir);
   return {
     calls: () =>
       existsSync(callsLog)
@@ -131,7 +142,7 @@ function startSupervised(
     dir,
     exited,
     proc,
-    stderr: () => stderr,
+    stderr,
   };
 }
 
@@ -299,16 +310,7 @@ describe("the supervise child", () => {
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
-    started.push({ proc, dir });
-    let stderr = "";
-    proc.stderr?.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString("utf8");
-    });
-    proc.stdout?.resume();
-    return {
-      exited: new Promise((resolve) => proc.once("close", resolve)),
-      stderr: () => stderr,
-    };
+    return track(proc, dir);
   }
 
   test("with --token pass, the program keeps the token", async () => {

@@ -110,7 +110,8 @@ the delays over. After 6 h of failing it reads the secrets again, in case one
 was rotated. A read that fails waits out the same delays. SIGTERM, SIGINT or
 SIGHUP stops the program and opchain. opchain exits with the program's code,
 or with 128 plus the signal number when the signal arrives during a delay.
-Each exit of the program writes one line to stderr.
+Each exit of the program, other than one a stop signal caused, writes one
+line to stderr.
 
 ### Run one `op` command
 

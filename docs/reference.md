@@ -139,7 +139,7 @@ By default, the service-account token authenticates `op`, while the program
 receives only the item values it needs:
 
 - The service-account token is injected as `OP_SERVICE_ACCOUNT_TOKEN` into the delegated `op` process. Provider children receive a sanitized environment without ambient token values.
-- The delegated `op run` receives the caller's environment minus `OP_` and `OPCHAIN_` variables, except the fixture controls `OPCHAIN_TEST_OP_*`. This prevents ambient 1Password settings from changing its authentication. Its program starts through `/usr/bin/env -u OP_SERVICE_ACCOUNT_TOKEN OP_BIOMETRIC_UNLOCK_ENABLED=false`, unless `--pass-token` is given; with `--supervise`, the supervise child drops the same two variables instead (see [Supervised op run](#supervised-op-run)). The program receives resolved values from its env file but does not inherit the service token by default. `--pass-token` removes this protection for programs that call `op` themselves.
+- The delegated `op run` receives the caller's environment minus `OP_` and `OPCHAIN_` variables, except the fixture controls `OPCHAIN_TEST_OP_*`. This prevents ambient 1Password settings from changing its authentication. Its program starts through `/usr/bin/env -u OP_SERVICE_ACCOUNT_TOKEN OP_BIOMETRIC_UNLOCK_ENABLED=false`, unless `--pass-token` is given; with `--supervise`, the supervise child instead removes `OP_SERVICE_ACCOUNT_TOKEN` from its own environment and sets `OP_BIOMETRIC_UNLOCK_ENABLED=false` (see [Supervised op run](#supervised-op-run)). The program receives resolved values from its env file but does not inherit the service token by default. `--pass-token` removes this protection for programs that call `op` themselves.
 
 An ambient `OP_SERVICE_ACCOUNT_TOKEN` in the parent environment is stripped from every `op` child and replaced with the Keychain-resolved token. Ambient env tokens participate in resolution only when `--allow-env-token` is passed and `OPCHAIN_TOKEN_OVERRIDE` is set.
 
@@ -172,7 +172,8 @@ any env file, so no such file can put the token back.
   how it ended, with its exit code (127 when it could not start), how long
   it ran, and the delay before it restarts or before the secrets are read
   again. Each `op run` that ends without the mark writes one line the same
-  way. The lines carry no argument and no environment value.
+  way. An exit after a stop signal writes none: opchain ends with it. The
+  lines carry no argument and no environment value.
 - `__supervise-child` is internal: opchain runs it before reading config or
   the Keychain, and it refuses a command line that does not have the shape
   above. The compiled binary always uses 1000 ms seconds, whatever
