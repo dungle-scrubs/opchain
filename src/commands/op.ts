@@ -54,7 +54,7 @@ import {
  */
 const OP_SIGKILL_GRACE_MS = 2_000;
 
-type OpChildResult =
+export type OpChildResult =
   | {
       readonly error: Error;
       readonly ok: false;
@@ -208,13 +208,15 @@ function takeRefreshMark(refreshFile: string): boolean {
  * @param env - Environment for the first `op` process.
  * @param readEnv - Builds the environment again, with the current token, for each later read.
  * @param secondMs - Milliseconds in one policy second.
+ * @param runOp - Runs one `op` process; tests pass a stand-in.
  * @returns {Promise<OpChildResult>} The last run's result once stopped, or a spawn error.
  */
-async function superviseOpRun(
+export async function superviseOpRun(
   childArgs: (refreshFile: string) => readonly string[],
   env: NodeJS.ProcessEnv,
   readEnv: () => Promise<RuntimeResult<NodeJS.ProcessEnv>>,
   secondMs: number,
+  runOp: typeof runOpChild = runOpChild,
 ): Promise<OpChildResult> {
   const markDir = mkdtempSync(join(tmpdir(), "opchain-supervise-"));
   const refreshFile = join(markDir, "refresh");
@@ -232,7 +234,9 @@ async function superviseOpRun(
       timedOut: false,
     };
     for (;;) {
-      // A stop while the token was being got ends here, before another read.
+      // A stop that arrived while the token was being got (a synchronous
+      // lookup holds signals back) is dispatched here, before another read.
+      await new Promise((resolve) => setImmediate(resolve));
       const stopped = stops.stopped();
       if (stopped !== undefined) {
         return { ...last, exitCode: 128 + signalNumber(stopped) };
@@ -240,7 +244,7 @@ async function superviseOpRun(
       let why: string;
       if (nextEnv.ok) {
         const startedMs = performance.now();
-        const result = await runOpChild(args, null, nextEnv.value);
+        const result = await runOp(args, null, nextEnv.value);
         if (!result.ok || stops.stopped() !== undefined) {
           return result;
         }

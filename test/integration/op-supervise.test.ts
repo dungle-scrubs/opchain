@@ -221,7 +221,7 @@ describe("op run --supervise", () => {
     rmSync(failsDir, { recursive: true, force: true });
   }, 30_000);
 
-  test("a stop while the token is being got again ends before another read", async () => {
+  test("a stop while the token is being got again ends supervision without starting the program", async () => {
     const failsDir = mkdtempSync(join(tmpdir(), "opchain-token-stop-"));
     const failsFile = join(failsDir, "n");
     writeFileSync(failsFile, "1\n");
