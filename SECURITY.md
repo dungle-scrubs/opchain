@@ -84,9 +84,12 @@ as it runs and passes that environment to each start of the program, the
 same values the program would hold under a plain `op run`. It never prints
 an environment value or a program argument, and it runs before config and
 Keychain access, so it can resolve no token. The compiled binary is also
-built without `.env` and `bunfig.toml` autoloading, and a run from source
-starts the child with `bun --no-env-file`, so a `.env` in the working
-directory adds nothing to the program's environment.
+built without `.env` and `bunfig.toml` autoloading, so the released opchain
+adds nothing from a `.env` in the working directory to the program's
+environment. Run from source, `bun run` loads that `.env` into opchain's own
+environment, which `op run` passes on minus `OP_` and `OPCHAIN_` variables,
+as for any variable the caller sets; the supervise child itself is started
+with `bun --no-env-file`, though it still loads `bunfig.toml`.
 
 ### `auto` mode is fail-closed
 

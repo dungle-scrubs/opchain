@@ -159,9 +159,10 @@ export function requestedSecondMs(): string | undefined {
 }
 
 /**
- * The argv that starts this opchain again with no `.env` or `bunfig.toml`
- * loaded: the binary alone when compiled (built without autoloading), else
- * the runtime with autoloading off and the entry script.
+ * The argv that starts this opchain again with no working-directory env
+ * file loaded: the binary alone when compiled (built without `.env` and
+ * `bunfig.toml` autoloading), else the runtime with `--no-env-file` and the
+ * entry script (a run from source still loads `bunfig.toml`).
  *
  * @returns {readonly string[]} The command that runs opchain.
  */
@@ -204,6 +205,54 @@ export function superviseArgs(
     "--",
     ...run.program,
   ];
+}
+
+/** What the supervise child parses from its command line. */
+export type ChildArgs = {
+  readonly secondMs: number;
+  readonly refreshFile: string;
+  readonly passToken: boolean;
+  readonly program: readonly [string, ...string[]];
+};
+
+/**
+ * Parses `--second-ms <n> --refresh-file <path> --token strip|pass --
+ * <program...>`, the only shape opchain builds.
+ *
+ * @param argv - Arguments after the internal command name.
+ * @returns {ChildArgs | null} The parsed shape, or null when malformed.
+ */
+export function parseChildArgs(argv: readonly string[]): ChildArgs | null {
+  const [
+    secondFlag,
+    second,
+    refreshFlag,
+    refreshFile,
+    tokenFlag,
+    token,
+    separator,
+    command,
+  ] = argv;
+  if (
+    secondFlag !== "--second-ms" ||
+    second === undefined ||
+    refreshFlag !== "--refresh-file" ||
+    refreshFile === undefined ||
+    refreshFile === "" ||
+    tokenFlag !== "--token" ||
+    (token !== "strip" && token !== "pass") ||
+    separator !== "--" ||
+    command === undefined ||
+    command === ""
+  ) {
+    return null;
+  }
+  return {
+    secondMs: superviseSecondMs(second),
+    refreshFile,
+    passToken: token === "pass",
+    program: [command, ...argv.slice(8)],
+  };
 }
 
 /**

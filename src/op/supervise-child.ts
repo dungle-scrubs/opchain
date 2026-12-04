@@ -12,9 +12,9 @@ import {
   formatDuration,
   INITIAL_SUPERVISE_STATE,
   nextStart,
+  parseChildArgs,
   recordExit,
   refreshDue,
-  superviseSecondMs,
   type SuperviseState,
 } from "./supervise.ts";
 
@@ -23,57 +23,10 @@ const NOT_STARTED_EXIT_CODE = 127;
 
 const PREFIX = "opchain --supervise:";
 
-type ChildArgs = {
-  readonly secondMs: number;
-  readonly refreshFile: string;
-  readonly passToken: boolean;
-  readonly program: readonly [string, ...string[]];
-};
-
 type ProgramExit = {
   readonly exitCode: number;
   readonly description: string;
 };
-
-/**
- * Parses `--second-ms <n> --refresh-file <path> --token strip|pass --
- * <program...>`, the only shape opchain builds.
- *
- * @param argv - Arguments after the internal command name.
- * @returns {ChildArgs | null} The parsed shape, or null when malformed.
- */
-function parseChildArgs(argv: readonly string[]): ChildArgs | null {
-  const [
-    secondFlag,
-    second,
-    refreshFlag,
-    refreshFile,
-    tokenFlag,
-    token,
-    separator,
-    command,
-  ] = argv;
-  if (
-    secondFlag !== "--second-ms" ||
-    second === undefined ||
-    refreshFlag !== "--refresh-file" ||
-    refreshFile === undefined ||
-    refreshFile === "" ||
-    tokenFlag !== "--token" ||
-    (token !== "strip" && token !== "pass") ||
-    separator !== "--" ||
-    command === undefined ||
-    command === ""
-  ) {
-    return null;
-  }
-  return {
-    secondMs: superviseSecondMs(second),
-    refreshFile,
-    passToken: token === "pass",
-    program: [command, ...argv.slice(8)],
-  };
-}
 
 /**
  * Unless the token is passed, drops it from this process's environment, which

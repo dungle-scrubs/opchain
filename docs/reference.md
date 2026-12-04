@@ -145,7 +145,8 @@ An ambient `OP_SERVICE_ACCOUNT_TOKEN` in the parent environment is stripped from
 
 ## Supervised op run
 
-`opchain <identity> --supervise op run [flags] -- <program>` runs `op run`
+`opchain <identity> --read --supervise op run [flags] -- <program>` (or
+`--write`) runs `op run`
 with opchain's own loop, the supervise child, in front of the program:
 `op run ... -- opchain __supervise-child --second-ms 1000 --refresh-file <mark> --token strip -- <program>`.
 `op run` injects the env file's values into the supervise child once, and the
@@ -173,9 +174,10 @@ any env file, so no such file can put the token back.
   signal arrives during a delay.
 - Each exit of the program writes one `opchain --supervise:` line to stderr:
   how it ended, with its exit code (127 when it could not start), how long
-  it ran, and the delay before it restarts or before the secrets are read
-  again. Each `op run` that ends without the mark writes one line the same
-  way. An exit after a stop signal writes none: opchain ends with it. The
+  it ran, and the plan made at that exit: the delay before it restarts, or
+  before the secrets are read again. A child that wakes past the 6 h mark
+  reads again in place of the planned restart, without another line. Each
+  `op run` that ends without the mark writes one line the same way. An exit after a stop signal writes none: opchain ends with it. The
   lines carry no argument and no environment value.
 - `__supervise-child` is internal: opchain runs it before reading config or
   the Keychain, and it refuses a command line that does not have the shape
@@ -183,9 +185,11 @@ any env file, so no such file can put the token back.
   `--second-ms` says.
 - The compiled binary loads no `.env` or `bunfig.toml` from the working
   directory, so neither the supervise child nor a plain `op run` takes
-  variables from a `.env` there. Run from source, opchain starts the child
-  with `bun --no-env-file`. An env file named in Bun's own options still
-  loads, but cannot restore the token, which the child removes after.
+  variables from a `.env` there. Run from source, `bun run` loads that
+  `.env` into opchain itself, which passes it on like any caller variable;
+  the child is started with `bun --no-env-file` but still loads
+  `bunfig.toml`. An env file named in Bun's own options still loads, but
+  cannot restore the token, which the child removes after.
 
 ## oprun
 

@@ -4,6 +4,7 @@ import {
   formatDuration,
   INITIAL_SUPERVISE_STATE,
   nextStart,
+  parseChildArgs,
   recordExit,
   refreshDue,
   SUPERVISE_CHILD_COMMAND,
@@ -164,6 +165,46 @@ describe("superviseArgs", () => {
       "--",
       "x",
     ]);
+  });
+});
+
+describe("parseChildArgs", () => {
+  test("reads back what superviseArgs writes", () => {
+    for (const passToken of [false, true]) {
+      const run = {
+        opRun: ["run", "--"],
+        program: ["prog", "--", "x"] as const,
+        passToken,
+      };
+      const self = ["/usr/local/bin/opchain"];
+      const argv = superviseArgs(run, self, SECOND, "/tmp/mark/refresh");
+      const childArgv = argv.slice(argv.indexOf(SUPERVISE_CHILD_COMMAND) + 1);
+      expect(parseChildArgs(childArgv)).toEqual({
+        secondMs: SECOND,
+        refreshFile: "/tmp/mark/refresh",
+        passToken,
+        program: ["prog", "--", "x"],
+      });
+    }
+  });
+
+  test("refuses any other shape", () => {
+    const good = [
+      "--second-ms",
+      "1000",
+      "--refresh-file",
+      "/m",
+      "--token",
+      "strip",
+      "--",
+      "p",
+    ];
+    expect(parseChildArgs(good)).not.toBeNull();
+    expect(parseChildArgs(good.with(5, "keep"))).toBeNull();
+    expect(parseChildArgs(good.with(3, ""))).toBeNull();
+    expect(parseChildArgs(good.with(7, ""))).toBeNull();
+    expect(parseChildArgs(good.slice(0, 7))).toBeNull();
+    expect(parseChildArgs(good.with(4, "--pass"))).toBeNull();
   });
 });
 
