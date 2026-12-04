@@ -160,8 +160,10 @@ any env file, so no such file can put the token back.
   the delays over.
 - When the program will have failed for 6 h before its next delay ends, the
   supervise child waits only until the 6 h mark, then leaves a mark file in
-  a private temporary directory opchain made and exits. Finding the mark,
-  opchain starts `op run` again at once, which reads the secrets again.
+  a private temporary directory opchain made and exits. A child that wakes
+  from a delay past the 6 h mark, for example after being suspended, does
+  the same without starting the program again. Finding the mark, opchain
+  starts `op run` again at once, which reads the secrets again.
 - When `op run` ends without the mark, whatever its exit code, for example a
   refused or rate-limited read, opchain waits out the same delays before the
   next read.

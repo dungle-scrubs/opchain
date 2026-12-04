@@ -5,6 +5,7 @@ import {
   INITIAL_SUPERVISE_STATE,
   nextStart,
   recordExit,
+  refreshDue,
   SUPERVISE_CHILD_COMMAND,
   superviseArgs,
   superviseSecondMs,
@@ -81,6 +82,19 @@ describe("nextStart", () => {
     expect(
       nextStart(INITIAL_SUPERVISE_STATE, 7 * HOUR, 30 * SECOND, SECOND),
     ).toEqual({ delayMs: 30 * SECOND, refresh: false });
+  });
+});
+
+describe("refreshDue", () => {
+  test("turns true at the 6 h mark of failing, as after a late wake", () => {
+    const state = recordExit(INITIAL_SUPERVISE_STATE, 0, SECOND, SECOND).state;
+    expect(refreshDue(state, 6 * HOUR - SECOND, SECOND)).toBe(false);
+    expect(refreshDue(state, 6 * HOUR, SECOND)).toBe(true);
+    expect(refreshDue(state, 9 * HOUR, SECOND)).toBe(true);
+  });
+
+  test("is false for a program that has not failed", () => {
+    expect(refreshDue(INITIAL_SUPERVISE_STATE, 9 * HOUR, SECOND)).toBe(false);
   });
 });
 

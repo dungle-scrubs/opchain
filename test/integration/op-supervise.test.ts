@@ -295,6 +295,7 @@ describe("the supervise child", () => {
   /** Starts `opchain __supervise-child` directly with a fake token in its environment. */
   function startChild(args: readonly string[]): {
     readonly exited: Promise<number | null>;
+    readonly proc: ChildProcess;
     readonly stderr: () => string;
   } {
     const dir = mkdtempSync(join(tmpdir(), "opchain-supervise-child-"));
@@ -310,7 +311,7 @@ describe("the supervise child", () => {
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
-    return track(proc, dir);
+    return { ...track(proc, dir), proc };
   }
 
   test("with --token pass, the program keeps the token", async () => {
@@ -331,6 +332,35 @@ describe("the supervise child", () => {
     expect(readFileSync(join(out, "seen"), "utf8")).toBe("fake-token-123\n");
     rmSync(out, { recursive: true, force: true });
   }, 30_000);
+
+  test("a child that wakes past the 6 h mark reads again without starting the program", async () => {
+    const out = mkdtempSync(join(tmpdir(), "opchain-late-wake-"));
+    const child = startChild([
+      "--second-ms",
+      "1",
+      "--refresh-file",
+      join(out, "mark"),
+      "--token",
+      "strip",
+      "--",
+      "sh",
+      "-c",
+      `echo start >> "${out}/starts"; exit 1`,
+    ]);
+    const startCount = () =>
+      readFileSync(join(out, "starts"), "utf8").trim().split("\n").length;
+    // At 1 ms per second, the 30 min delay lasts 1.8 s; suspend the child in it
+    // until well past the 6 h mark (21.6 s after the first start).
+    await waitUntil(() => child.stderr().includes("restarting in 30m"), 20_000);
+    child.proc.kill("SIGSTOP");
+    const before = startCount();
+    await sleep(23_000);
+    child.proc.kill("SIGCONT");
+    expect(await child.exited).toBe(0);
+    expect(startCount()).toBe(before);
+    expect(existsSync(join(out, "mark"))).toBe(true);
+    rmSync(out, { recursive: true, force: true });
+  }, 60_000);
 
   test("a program that cannot start is logged with 127, and the refresh mark's folder is made again", async () => {
     const out = mkdtempSync(join(tmpdir(), "opchain-not-started-"));

@@ -13,6 +13,7 @@ import {
   INITIAL_SUPERVISE_STATE,
   nextStart,
   recordExit,
+  refreshDue,
   superviseSecondMs,
   type SuperviseState,
 } from "./supervise.ts";
@@ -206,7 +207,7 @@ export async function runSuperviseChild(
       if (stopSignal !== undefined) {
         return 128 + signalNumber(stopSignal);
       }
-      if (next.refresh) {
+      if (next.refresh || refreshDue(state, performance.now(), secondMs)) {
         return refresh(refreshFile);
       }
     }

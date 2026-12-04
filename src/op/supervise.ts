@@ -105,6 +105,23 @@ export function nextStart(
     : { delayMs, refresh: false };
 }
 
+/**
+ * Whether the program has failed for 6 h by now. The child checks this again
+ * after each wait, since a process suspended mid-wait can wake past the mark.
+ *
+ * @param state - Current state.
+ * @param nowMs - Now, on the same clock as the state.
+ * @param secondMs - Milliseconds in one policy second.
+ * @returns {boolean} True once it has failed for 6 h.
+ */
+export function refreshDue(
+  state: SuperviseState,
+  nowMs: number,
+  secondMs: number,
+): boolean {
+  return nextStart(state, nowMs, 0, secondMs).refresh;
+}
+
 /** Whether this opchain is the compiled binary rather than a run from source. */
 function isCompiled(): boolean {
   return Bun.main.startsWith("/$bunfs/");
