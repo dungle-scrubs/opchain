@@ -157,7 +157,8 @@ any env file, so no such file can put the token back.
 
 - The program restarts after every exit, exit 0 included. The first delay is
   30 s; each later one doubles, up to 30 min. A run of 10 min or more starts
-  the delays over.
+  the delays over. Delays, run times and the 6 h below are measured on the
+  monotonic clock, so time the machine spends asleep may not count.
 - When the program will have failed for 6 h before its next delay ends, the
   supervise child waits only until the 6 h mark, then leaves a mark file in
   a private temporary directory opchain made and exits. A child that wakes
