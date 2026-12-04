@@ -3,8 +3,9 @@
 # Store Connect API key and wait for the result.
 #
 # Usage: notarize-macos.sh <binary>...
-# Environment: APPLE_API_KEY_PATH, APPLE_API_KEY_ID, APPLE_API_ISSUER_ID
-#              (required); NOTARY_TIMEOUT (optional, default 30m)
+# Environment: APPLE_NOTARY_PROFILE, or APPLE_API_KEY_PATH,
+#              APPLE_API_KEY_ID, APPLE_API_ISSUER_ID (mutually exclusive).
+#              NOTARY_TIMEOUT is optional, default 30m.
 # Exit 0: Accepted.
 # Exit 1: rejected, unreadable result, or a failed step.
 # Exit 2: usage or missing environment.
@@ -15,16 +16,27 @@ if [[ $# -eq 0 ]]; then
   exit 2
 fi
 
-for name in APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
-  if [[ -z "${!name:-}" ]]; then
-    printf 'error: %s is not set\n' "$name" >&2
-    exit 2
+auth=()
+if [[ -n "${APPLE_NOTARY_PROFILE:-}" ]]; then
+  for name in APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
+    if [[ -n "${!name:-}" ]]; then
+      printf 'error: use a Keychain profile or API key environment, not both\n' >&2
+      exit 2
+    fi
+  done
+  auth=(--keychain-profile "$APPLE_NOTARY_PROFILE")
+else
+  for name in APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
+    if [[ -z "${!name:-}" ]]; then
+      printf 'error: %s is not set\n' "$name" >&2
+      exit 2
+    fi
+  done
+  if [[ ! -f "$APPLE_API_KEY_PATH" ]]; then
+    printf 'error: API key file not found\n' >&2
+    exit 1
   fi
-done
-
-if [[ ! -f "$APPLE_API_KEY_PATH" ]]; then
-  printf 'error: API key file not found\n' >&2
-  exit 1
+  auth=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
 fi
 
 for binary in "$@"; do
@@ -46,7 +58,7 @@ if ! mkdir "$tmp/opchain-notarize" ||
   printf 'error: could not create the archive\n' >&2
   exit 1
 fi
-xcrun notarytool submit "$tmp/opchain-notarize.zip" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" --wait --timeout "${NOTARY_TIMEOUT:-30m}" --output-format json > "$tmp/result.json" || true
+xcrun notarytool submit "$tmp/opchain-notarize.zip" "${auth[@]}" --wait --timeout "${NOTARY_TIMEOUT:-30m}" --output-format json > "$tmp/result.json" || true
 if ! id="$(jq -r '.id' "$tmp/result.json" 2>/dev/null)" ||
   ! status="$(jq -r '.status' "$tmp/result.json" 2>/dev/null)" ||
   [[ -z "$id" || "$id" == null || -z "$status" || "$status" == null ]]; then
@@ -54,7 +66,7 @@ if ! id="$(jq -r '.id' "$tmp/result.json" 2>/dev/null)" ||
   cat "$tmp/result.json" >&2
   exit 1
 fi
-if xcrun notarytool log "$id" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" "$tmp/notary-log.json"; then
+if xcrun notarytool log "$id" "${auth[@]}" "$tmp/notary-log.json"; then
   printf 'notary log:\n'
   cat "$tmp/notary-log.json"
 else
