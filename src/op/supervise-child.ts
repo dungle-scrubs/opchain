@@ -68,7 +68,10 @@ function startProgram(
     if ((error as NodeJS.ErrnoException).code !== "ENOEXEC") {
       throw error;
     }
-    return spawn("/bin/sh", [pathOf(command), ...args], { stdio: "inherit" });
+    // `--` keeps a path that starts with `-` from reading as an option.
+    return spawn("/bin/sh", ["--", pathOf(command), ...args], {
+      stdio: "inherit",
+    });
   }
 }
 
@@ -86,7 +89,8 @@ function pathOf(command: string): string {
     return command;
   }
   for (const dir of (process.env.PATH ?? "").split(":")) {
-    const candidate = join(dir === "" ? "." : dir, command);
+    // An empty entry is the working directory; `./` keeps the name a path.
+    const candidate = dir === "" ? `./${command}` : join(dir, command);
     try {
       accessSync(candidate, constants.X_OK);
       if (statSync(candidate).isFile()) {

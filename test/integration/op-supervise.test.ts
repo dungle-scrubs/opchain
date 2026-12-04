@@ -182,7 +182,9 @@ describe("op run --supervise", () => {
     expect(lines[0]).toMatch(
       /^opchain --supervise: the program exited with 1 after \d+s; restarting in 30s\.$/,
     );
-    expect(lines[1]).toMatch(/; restarting in 60s\.$/);
+    expect(lines[1]).toMatch(
+      /^opchain --supervise: the program exited with 1 after \d+s; restarting in 60s\.$/,
+    );
     expect(run.stderr()).not.toContain("fake-token-123");
     // The lines carry no program argument.
     expect(run.stderr()).not.toContain("wc -l");
@@ -470,9 +472,13 @@ describe("the supervise child", () => {
     }
     expect(await child.exited).toBe(0);
     expect(startCount()).toBe(before);
-    expect(child.stderr()).toMatch(
-      /^opchain --supervise: the program has failed for \d+[smh]; reading the secrets again now instead of restarting\.$/m,
-    );
+    expect(
+      child
+        .stderr()
+        .match(
+          /^opchain --supervise: the program has failed for \d+[smh]; reading the secrets again now instead of restarting\.$/gm,
+        ),
+    ).toHaveLength(1);
     expect(existsSync(join(out, "mark"))).toBe(true);
     rmSync(out, { recursive: true, force: true });
   }, 60_000);
@@ -532,6 +538,33 @@ describe("the supervise child", () => {
     );
     expect(await child.exited).toBe(143);
     expect(readFileSync(join(out, "seen"), "utf8")).toBe("from-path\n");
+    rmSync(out, { recursive: true, force: true });
+  }, 30_000);
+
+  test("a no-#! program found through a PATH entry starting with - is run as a file, not read as an option", async () => {
+    const out = mkdtempSync(join(tmpdir(), "opchain-no-shebang-dash-"));
+    mkdirSync(join(out, "-bin"));
+    writeFileSync(
+      join(out, "-bin", "dash-prog"),
+      `echo ran > "${out}/seen"\nkill -TERM $PPID\nsleep 1\n`,
+      { mode: 0o755 },
+    );
+    // A relative PATH entry resolves to -bin/dash-prog, which sh would read as options.
+    const child = startChild(
+      [
+        "--second-ms",
+        "10",
+        "--refresh-file",
+        join(out, "mark"),
+        "--token",
+        "strip",
+        "--",
+        "dash-prog",
+      ],
+      { cwd: out, path: `-bin:${process.env.PATH ?? ""}` },
+    );
+    expect(await child.exited).toBe(143);
+    expect(readFileSync(join(out, "seen"), "utf8")).toBe("ran\n");
     rmSync(out, { recursive: true, force: true });
   }, 30_000);
 
