@@ -90,6 +90,8 @@ function startSupervised(
     readonly env?: Record<string, string>;
     readonly op?: string;
     readonly cwd?: string;
+    /** opchain flags after `--read`, such as `--pass-token`. */
+    readonly flags?: readonly string[];
   } = {},
 ): Run {
   const dir = mkdtempSync(join(tmpdir(), "opchain-supervise-"));
@@ -98,10 +100,13 @@ function startSupervised(
   const proc = spawn(
     process.execPath,
     [
+      // Like the compiled binary, which is built without .env autoloading.
+      "--no-env-file",
       "run",
       ENTRY,
       "primary",
       "--read",
+      ...(options.flags ?? []),
       "--supervise",
       "op",
       "run",
@@ -147,11 +152,11 @@ function startSupervised(
 }
 
 // Counts its starts in $DIR/starts with the token it sees and, from its
-// third start on, stays up until SIGTERM, which it answers with exit 42.
+// third start on, stays up until a stop signal, which it answers with exit 42.
 const FAILS_TWICE = `
 printf '%s\\n' "\${OP_SERVICE_ACCOUNT_TOKEN:-absent}" >> "$DIR/starts"
 if [ "$(wc -l < "$DIR/starts")" -ge 3 ]; then
-  trap 'exit 42' TERM
+  trap 'exit 42' TERM INT HUP
   touch "$DIR/up"
   while :; do sleep 0.1; done
 fi
@@ -178,13 +183,39 @@ describe("op run --supervise", () => {
     expect(run.stderr()).not.toContain("fake-token-123");
   }, 30_000);
 
-  test("SIGTERM reaches the program through op, and opchain exits with its code", async () => {
-    const run = startSupervised(FAILS_TWICE, 10, { op: OP_SIGNALS_FIXTURE });
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+    test(`${signal} reaches the program through op, and opchain exits with its code`, async () => {
+      const run = startSupervised(FAILS_TWICE, 10, { op: OP_SIGNALS_FIXTURE });
+      await waitUntil(up(run), 20_000);
+      run.proc.kill(signal);
+      expect(await run.exited).toBe(42);
+      expect(readFileSync(join(run.dir, "starts"), "utf8")).toBe(
+        "absent\nabsent\nabsent\n",
+      );
+    }, 30_000);
+  }
+
+  test("a program a signal ends is logged with the signal and its status", async () => {
+    const run = startSupervised(
+      `touch "$DIR/up"; [ -e "$DIR/again" ] && { trap 'exit 0' TERM; while :; do sleep 0.1; done; }; touch "$DIR/again"; kill -TERM $$`,
+      10,
+    );
     await waitUntil(up(run), 20_000);
-    run.proc.kill("SIGTERM");
-    expect(await run.exited).toBe(42);
-    expect(readFileSync(join(run.dir, "starts"), "utf8")).toBe(
-      "absent\nabsent\nabsent\n",
+    await waitUntil(() => run.stderr().includes("restarting"), 20_000);
+    expect(run.stderr()).toMatch(
+      /^opchain --supervise: the program was ended by SIGTERM \(143\) after \d+s; restarting in 30s\.$/m,
+    );
+  }, 30_000);
+
+  test("with --pass-token, the program keeps the token", async () => {
+    const run = startSupervised(
+      `printf '%s\\n' "\${OP_SERVICE_ACCOUNT_TOKEN:-absent}" > "$DIR/seen"; touch "$DIR/up"; trap 'exit 0' TERM; while :; do sleep 0.1; done`,
+      10,
+      { flags: ["--pass-token"] },
+    );
+    await waitUntil(up(run), 20_000);
+    expect(readFileSync(join(run.dir, "seen"), "utf8")).toBe(
+      "fake-token-123\n",
     );
   }, 30_000);
 
@@ -250,14 +281,20 @@ describe("op run --supervise", () => {
 
   test("a .env in the working directory does not put the token in the program's environment", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "opchain-dotenv-"));
-    writeFileSync(join(cwd, ".env"), "OP_SERVICE_ACCOUNT_TOKEN=from-dotenv\n");
+    writeFileSync(
+      join(cwd, ".env"),
+      "OP_SERVICE_ACCOUNT_TOKEN=from-dotenv\nDOTENV_MARKER=from-dotenv\n",
+    );
     const run = startSupervised(
-      `printf '%s\\n' "\${OP_SERVICE_ACCOUNT_TOKEN:-absent}" > "$DIR/seen"; touch "$DIR/up"; trap 'exit 0' TERM; while :; do sleep 0.1; done`,
+      `printf '%s %s %s\\n' "\${OP_SERVICE_ACCOUNT_TOKEN:-absent}" "\${DOTENV_MARKER:-absent}" "\${OP_BIOMETRIC_UNLOCK_ENABLED:-unset}" > "$DIR/seen"; touch "$DIR/up"; trap 'exit 0' TERM; while :; do sleep 0.1; done`,
       10,
       { cwd },
     );
     await waitUntil(up(run), 20_000);
-    expect(readFileSync(join(run.dir, "seen"), "utf8")).toBe("absent\n");
+    // No token, nothing else from the .env, and the app integration off.
+    expect(readFileSync(join(run.dir, "seen"), "utf8")).toBe(
+      "absent absent false\n",
+    );
     rmSync(cwd, { recursive: true, force: true });
   }, 30_000);
 
