@@ -162,4 +162,9 @@ describe("superviseSecondMs", () => {
     expect(superviseSecondMs("3000000")).toBe(1_000);
     expect(superviseSecondMs("x")).toBe(1_000);
   });
+
+  test("is always 1000 in the compiled binary", () => {
+    expect(superviseSecondMs("10", true)).toBe(1_000);
+    expect(superviseSecondMs("1", true)).toBe(1_000);
+  });
 });

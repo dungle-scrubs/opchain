@@ -114,10 +114,14 @@ function isCompiled(): boolean {
  * shorten it to between 1 and 1000.
  *
  * @param requested - The test's requested value, or undefined.
+ * @param compiled - Whether this opchain is the compiled binary.
  * @returns {number} Milliseconds per policy second.
  */
-export function superviseSecondMs(requested: string | undefined): number {
-  if (isCompiled() || requested === undefined) {
+export function superviseSecondMs(
+  requested: string | undefined,
+  compiled: boolean = isCompiled(),
+): number {
+  if (compiled || requested === undefined) {
     return SECOND_MS;
   }
   const parsed = Number.parseInt(requested, 10);

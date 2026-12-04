@@ -213,10 +213,24 @@ describe("op run --supervise", () => {
 
   test("reads the secrets again only after the program has failed for 6 h", async () => {
     // One policy second is 1 ms here, so 6 h of failing takes 21.6 s.
-    const run = startSupervised("exit 1", 1);
+    // Each start of the program notes when it began, on the fixture's clock.
+    const run = startSupervised(
+      `perl -MTime::HiRes=time -e 'printf "%.6f\\n", time' >> "$DIR/starts"; exit 1`,
+      1,
+    );
     await waitUntil(() => run.calls().length >= 2, 60_000);
     const [first, second] = run.calls().map((call) => call.atMs);
     expect((second ?? 0) - (first ?? 0)).toBeGreaterThanOrEqual(21_600);
+    // No start of the program on the first read comes after the 6 h mark.
+    const starts = readFileSync(join(run.dir, "starts"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => Number.parseFloat(line) * 1000)
+      .filter((atMs) => atMs < (second ?? 0));
+    expect(starts.length).toBeGreaterThan(5);
+    for (const atMs of starts) {
+      expect(atMs - (first ?? 0)).toBeLessThan(21_600);
+    }
     expect(run.stderr()).toMatch(
       /^opchain --supervise: the program exited with 1 after \d+s; it will have failed for 6h, so reading the secrets again in \d+m\.$/m,
     );
