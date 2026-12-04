@@ -168,7 +168,7 @@ any env file, so no such file can put the token back.
   starts `op run` again at once, which reads the secrets again.
 - When `op run` ends without the mark, whatever its exit code and however
   long it ran, for example a refused or rate-limited read, opchain waits out
-  the same delays before the next read, each longer than the last.
+  the same delays before the next read, doubling up to 30 min.
 - An executable file with no `#!` line runs through `/bin/sh`, as a plain
   `op run` starts it.
 - SIGTERM, SIGINT and SIGHUP reach the program. Nothing restarts, and opchain

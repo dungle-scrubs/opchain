@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -395,7 +396,10 @@ describe("op run --supervise", () => {
 
 describe("the supervise child", () => {
   /** Starts `opchain --supervise-child` directly with a fake token in its environment. */
-  function startChild(args: readonly string[]): {
+  function startChild(
+    args: readonly string[],
+    options: { readonly cwd?: string; readonly path?: string } = {},
+  ): {
     readonly exited: Promise<number | null>;
     readonly proc: ChildProcess;
     readonly stderr: () => string;
@@ -405,10 +409,12 @@ describe("the supervise child", () => {
       process.execPath,
       ["run", ENTRY, "--supervise-child", ...args],
       {
+        cwd: options.cwd ?? process.cwd(),
         env: {
           ...process.env,
           DIR: dir,
           OP_SERVICE_ACCOUNT_TOKEN: "fake-token-123",
+          ...(options.path === undefined ? {} : { PATH: options.path }),
         },
         stdio: ["ignore", "pipe", "pipe"],
       },
@@ -494,6 +500,38 @@ describe("the supervise child", () => {
     ]);
     expect(await child.exited).toBe(143);
     expect(readFileSync(join(out, "seen"), "utf8")).toBe("ran arg\n");
+    rmSync(out, { recursive: true, force: true });
+  }, 30_000);
+
+  test("a bare name with no #! line runs the file on PATH, not one in the working directory", async () => {
+    const out = mkdtempSync(join(tmpdir(), "opchain-no-shebang-path-"));
+    const bin = join(out, "bin");
+    const cwd = join(out, "cwd");
+    mkdirSync(bin);
+    mkdirSync(cwd);
+    const body = (which: string) =>
+      `echo ${which} > "${out}/seen"\nkill -TERM $PPID\nsleep 1\n`;
+    writeFileSync(join(bin, "noshebang-prog"), body("from-path"), {
+      mode: 0o755,
+    });
+    writeFileSync(join(cwd, "noshebang-prog"), body("from-cwd"), {
+      mode: 0o755,
+    });
+    const child = startChild(
+      [
+        "--second-ms",
+        "10",
+        "--refresh-file",
+        join(out, "mark"),
+        "--token",
+        "strip",
+        "--",
+        "noshebang-prog",
+      ],
+      { cwd, path: `${bin}:${process.env.PATH ?? ""}` },
+    );
+    expect(await child.exited).toBe(143);
+    expect(readFileSync(join(out, "seen"), "utf8")).toBe("from-path\n");
     rmSync(out, { recursive: true, force: true });
   }, 30_000);
 

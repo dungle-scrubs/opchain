@@ -1,6 +1,12 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import {
+  accessSync,
+  constants,
+  mkdirSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 
 import { APP_INTEGRATION_OFF, STRIPPED_TOKEN_VARIABLE } from "./run-env.ts";
 import {
@@ -62,8 +68,35 @@ function startProgram(
     if ((error as NodeJS.ErrnoException).code !== "ENOEXEC") {
       throw error;
     }
-    return spawn("/bin/sh", [command, ...args], { stdio: "inherit" });
+    return spawn("/bin/sh", [pathOf(command), ...args], { stdio: "inherit" });
   }
+}
+
+/**
+ * The file a command name starts, found as `spawn` found it: a name with a
+ * `/` is a path; otherwise the first executable file on `PATH` (an empty
+ * entry is the working directory). Handing `/bin/sh` the bare name could
+ * run a same-named file in the working directory instead.
+ *
+ * @param command - The program as given.
+ * @returns {string} Its path, or the name when no file is found.
+ */
+function pathOf(command: string): string {
+  if (command.includes("/")) {
+    return command;
+  }
+  for (const dir of (process.env.PATH ?? "").split(":")) {
+    const candidate = join(dir === "" ? "." : dir, command);
+    try {
+      accessSync(candidate, constants.X_OK);
+      if (statSync(candidate).isFile()) {
+        return candidate;
+      }
+    } catch {
+      // Not here; try the next entry.
+    }
+  }
+  return command;
 }
 
 /**
