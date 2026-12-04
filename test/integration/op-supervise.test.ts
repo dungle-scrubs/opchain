@@ -279,3 +279,76 @@ describe("op run --supervise", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 });
+
+describe("the supervise child", () => {
+  /** Starts `opchain __supervise-child` directly with a fake token in its environment. */
+  function startChild(args: readonly string[]): {
+    readonly exited: Promise<number | null>;
+    readonly stderr: () => string;
+  } {
+    const dir = mkdtempSync(join(tmpdir(), "opchain-supervise-child-"));
+    const proc = spawn(
+      process.execPath,
+      ["run", ENTRY, "__supervise-child", ...args],
+      {
+        env: {
+          ...process.env,
+          DIR: dir,
+          OP_SERVICE_ACCOUNT_TOKEN: "fake-token-123",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    started.push({ proc, dir });
+    let stderr = "";
+    proc.stderr?.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    proc.stdout?.resume();
+    return {
+      exited: new Promise((resolve) => proc.once("close", resolve)),
+      stderr: () => stderr,
+    };
+  }
+
+  test("with --token pass, the program keeps the token", async () => {
+    const out = mkdtempSync(join(tmpdir(), "opchain-token-pass-"));
+    const child = startChild([
+      "--second-ms",
+      "10",
+      "--refresh-file",
+      join(out, "mark"),
+      "--token",
+      "pass",
+      "--",
+      "sh",
+      "-c",
+      `printf '%s\\n' "\${OP_SERVICE_ACCOUNT_TOKEN:-absent}" > "${out}/seen"; kill -TERM $PPID; sleep 1`,
+    ]);
+    expect(await child.exited).toBe(143);
+    expect(readFileSync(join(out, "seen"), "utf8")).toBe("fake-token-123\n");
+    rmSync(out, { recursive: true, force: true });
+  }, 30_000);
+
+  test("a program that cannot start is logged with 127, and the refresh mark's folder is made again", async () => {
+    const out = mkdtempSync(join(tmpdir(), "opchain-not-started-"));
+    // The mark's folder does not exist, as after the system's temp cleanup.
+    const mark = join(out, "gone", "refresh");
+    const child = startChild([
+      "--second-ms",
+      "1",
+      "--refresh-file",
+      mark,
+      "--token",
+      "strip",
+      "--",
+      join(out, "no-such-program"),
+    ]);
+    expect(await child.exited).toBe(0);
+    expect(child.stderr()).toMatch(
+      /^opchain --supervise: the program could not start: ENOENT \(127\) after \d+s; restarting in 30s\.$/m,
+    );
+    expect(existsSync(mark)).toBe(true);
+    rmSync(out, { recursive: true, force: true });
+  }, 60_000);
+});
