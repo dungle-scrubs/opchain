@@ -24,7 +24,7 @@ oprun_install_path="$install_dir/oprun"
 codesign_identity="${OPCHAIN_CODESIGN_IDENTITY:-opchain-codesign}"
 
 mkdir -p "$out_dir"
-bun build "$root_dir/src/index.ts" --compile --outfile "$opchain_out_file"
+bun build "$root_dir/src/index.ts" --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --outfile "$opchain_out_file"
 bun build "$root_dir/src/oprun.ts" --compile --outfile "$oprun_out_file"
 
 # Sign with the hardened runtime through scripts/sign-macos.sh before copying.

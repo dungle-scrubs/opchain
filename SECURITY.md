@@ -77,7 +77,10 @@ holds the injected values in its environment for as long as it runs and
 passes that environment to each start of the program, the same values the
 program would hold under a plain `op run`. It never prints an environment
 value or a program argument, and it runs before config and Keychain access,
-so it can resolve no token.
+so it can resolve no token. Because Bun loads a `.env` from the working
+directory at start, which could put a stripped token back, the compiled
+binary is built without `.env` and `bunfig.toml` autoloading, and a run from
+source starts the child with `bun --no-env-file`.
 
 ### `auto` mode is fail-closed
 
@@ -121,8 +124,8 @@ alternative and never echoes an argument value.
 `opchain <identity> --read --value-fd <n> op read <reference>` is the one
 unattended route that moves a secret value off stdout: opchain writes the
 value to inherited descriptor `n` and prints nothing itself. It requires
-`--read` on the same command line, and `--allow-reveal` or `--pass-token`
-alongside `--value-fd` is refused: the relay is the unattended route and
+`--read` on the same command line, and `--allow-reveal`, `--pass-token` or
+`--supervise` alongside `--value-fd` is refused: the relay is the unattended route and
 takes precedence over the interactive override.
 
 Relay mode validates the command line independently of the guard above,

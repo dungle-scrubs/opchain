@@ -59,7 +59,7 @@ if [[ "${1:-}" == "inject" ]]; then
 fi
 
 if [[ -n "${OPCHAIN_TEST_OP_CALLS_LOG:-}" ]]; then
-  printf '%s\n' "${1:-}" >> "$OPCHAIN_TEST_OP_CALLS_LOG"
+  printf '%s %s\n' "${1:-}" "${EPOCHREALTIME:-0}" >> "$OPCHAIN_TEST_OP_CALLS_LOG"
 fi
 
 if [[ -n "${OPCHAIN_TEST_OP_RUN_FAILS_FILE:-}" && "${1:-}" == "run" ]]; then
@@ -68,7 +68,7 @@ if [[ -n "${OPCHAIN_TEST_OP_RUN_FAILS_FILE:-}" && "${1:-}" == "run" ]]; then
   if (( remaining > 0 )); then
     printf '%s\n' "$(( remaining - 1 ))" > "$OPCHAIN_TEST_OP_RUN_FAILS_FILE"
     printf '[ERROR] Too many requests\n' >&2
-    exit 1
+    exit "${OPCHAIN_TEST_OP_RUN_FAIL_CODE:-1}"
   fi
 fi
 

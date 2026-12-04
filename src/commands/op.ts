@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
-import { constants as osConstants } from "node:os";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { createTelemetryEvent } from "../telemetry/event.ts";
 import {
@@ -11,13 +13,18 @@ import {
 import { planRunEnv } from "../op/run-env.ts";
 import { runValueRelay } from "../op/relay-run.ts";
 import {
+  signalNumber,
+  STOP_SIGNALS,
+  watchStopSignals,
+} from "../op/stop-signals.ts";
+import {
   formatDuration,
   INITIAL_SUPERVISE_STATE,
   recordExit,
-  resolveSuperviseSecondMs,
+  requestedSecondMs,
   selfCommand,
-  SUPERVISE_REFRESH_EXIT_CODE,
   superviseArgs,
+  superviseSecondMs,
   type SuperviseState,
 } from "../op/supervise.ts";
 
@@ -43,13 +50,6 @@ import { resolveIdentityContext } from "../cli/token-context.ts";
  */
 const OP_SIGKILL_GRACE_MS = 2_000;
 
-/**
- * Stop signals opchain forwards to the delegated `op` child while it runs,
- * so Ctrl+C or a hangup reaches `op` and its wrapped program instead of
- * killing opchain and orphaning them.
- */
-const STOP_SIGNALS: readonly NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
-
 type OpChildResult =
   | {
       readonly error: Error;
@@ -62,19 +62,6 @@ type OpChildResult =
       readonly stdoutBytes: number;
       readonly timedOut: boolean;
     };
-
-/**
- * Maps a signal name to its operating-system number.
- *
- * @param signal - Signal name reported by a child's close event.
- * @returns {number} Signal number, or 0 for a name the table lacks.
- */
-function signalNumber(signal: NodeJS.Signals): number {
-  const number = (osConstants.signals as Record<string, number | undefined>)[
-    signal
-  ];
-  return number ?? 0;
-}
 
 /**
  * Runs `op` while streaming output through and retaining only byte counts.
@@ -186,69 +173,52 @@ function runOpChild(
 /**
  * Runs `op run` with the supervise child until a stop signal arrives. Each
  * run is one read of the secrets: the child keeps the program running, so
- * `op run` ends only when the child asks for a fresh read after 6 h of
- * failing, or when the read itself fails. A failed read waits out the
- * supervise delays before the next one, so a refused or rate-limited
- * account is not asked again every few seconds.
+ * `op run` ends only when the child leaves its refresh mark after 6 h of
+ * failing, or when the read itself fails. Without the mark, the next read
+ * waits out the supervise delays, so a refused or rate-limited account is not
+ * asked again every few seconds, whatever exit code `op` used.
  *
- * @param childArgs - `op` arguments with the supervise child inserted.
+ * @param childArgs - Builds the `op` arguments for one refresh-mark path.
  * @param env - Environment for the delegated `op` process.
  * @param secondMs - Milliseconds in one policy second.
  * @returns {Promise<OpChildResult>} The last run's result once stopped, or a spawn error.
  */
 async function superviseOpRun(
-  childArgs: readonly string[],
+  childArgs: (refreshFile: string) => readonly string[],
   env: NodeJS.ProcessEnv,
   secondMs: number,
 ): Promise<OpChildResult> {
-  let stopSignal: NodeJS.Signals | undefined;
-  let wake: (() => void) | undefined;
-  const handlers = new Map<NodeJS.Signals, () => void>();
-  for (const stopSignalName of STOP_SIGNALS) {
-    const handler = (): void => {
-      stopSignal ??= stopSignalName;
-      wake?.();
-    };
-    process.on(stopSignalName, handler);
-    handlers.set(stopSignalName, handler);
-  }
+  const markDir = mkdtempSync(join(tmpdir(), "opchain-supervise-"));
+  const refreshFile = join(markDir, "refresh");
+  const args = childArgs(refreshFile);
+  const stops = watchStopSignals();
   try {
     let state: SuperviseState = INITIAL_SUPERVISE_STATE;
     for (;;) {
-      const startedMs = Date.now();
-      const result = await runOpChild(childArgs, null, env);
-      if (!result.ok || stopSignal !== undefined) {
+      const startedMs = performance.now();
+      const result = await runOpChild(args, null, env);
+      if (!result.ok || stops.stopped() !== undefined) {
         return result;
       }
-      if (result.exitCode === SUPERVISE_REFRESH_EXIT_CODE) {
+      if (existsSync(refreshFile)) {
+        rmSync(refreshFile, { force: true });
         state = INITIAL_SUPERVISE_STATE;
         continue;
       }
-      const endedMs = Date.now();
+      const endedMs = performance.now();
       const recorded = recordExit(state, startedMs, endedMs, secondMs);
       state = recorded.state;
       process.stderr.write(
         `opchain --supervise: op run ended with ${result.exitCode} after ${formatDuration(endedMs - startedMs, secondMs)}; reading again in ${formatDuration(recorded.delayMs, secondMs)}.\n`,
       );
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, recorded.delayMs);
-        wake = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-      });
-      wake = undefined;
-      if (stopSignal !== undefined) {
-        return {
-          ...result,
-          exitCode: 128 + signalNumber(stopSignal),
-        };
+      if (await stops.sleep(recorded.delayMs)) {
+        const stopSignal = stops.stopped() ?? "SIGTERM";
+        return { ...result, exitCode: 128 + signalNumber(stopSignal) };
       }
     }
   } finally {
-    for (const [stopSignalName, handler] of handlers) {
-      process.removeListener(stopSignalName, handler);
-    }
+    stops.dispose();
+    rmSync(markDir, { recursive: true, force: true });
   }
 }
 
@@ -378,27 +348,30 @@ export async function runIdentityOp(
   }
   const runArgs =
     !options.passToken && runPlan.kind === "strip" ? runPlan.args : opArgs;
-  const separatorIndex = opArgs.indexOf("--");
-  if (options.supervise && runPlan.kind === "not-run") {
-    return commandFailure("--supervise applies only to op run.\n");
+  let supervisedArgs: ((refreshFile: string) => readonly string[]) | undefined;
+  let secondMs = 0;
+  if (options.supervise) {
+    if (runPlan.kind === "not-run") {
+      return commandFailure("--supervise applies only to op run.\n");
+    }
+    const separatorIndex = opArgs.indexOf("--");
+    const program =
+      separatorIndex === -1 ? [] : opArgs.slice(separatorIndex + 1);
+    if (program.length === 0 || program[0] === "") {
+      return commandFailure(
+        "--supervise needs the program after `--`: opchain <identity> --supervise op run [flags] -- <program>.\n",
+      );
+    }
+    const run = {
+      opRun: opArgs.slice(0, separatorIndex + 1),
+      program,
+      passToken: options.passToken,
+    };
+    secondMs = superviseSecondMs(requestedSecondMs());
+    const self = selfCommand();
+    supervisedArgs = (refreshFile) =>
+      superviseArgs(run, self, secondMs, refreshFile);
   }
-  if (
-    options.supervise &&
-    (separatorIndex === -1 || separatorIndex === opArgs.length - 1)
-  ) {
-    return commandFailure(
-      "--supervise needs the program after `--`: opchain <identity> --supervise op run [flags] -- <program>.\n",
-    );
-  }
-  const secondMs = resolveSuperviseSecondMs();
-  const childArgs = options.supervise
-    ? superviseArgs(
-        runArgs,
-        opArgs.length - separatorIndex - 1,
-        selfCommand(),
-        secondMs,
-      )
-    : runArgs;
 
   const commandName = describeOpCommand(opArgs);
   const classification = classifyOpCommand(opArgs);
@@ -455,9 +428,10 @@ export async function runIdentityOp(
   const timeoutMs = commandName === "run" ? null : resolveOpTimeoutMs();
   const childEnv =
     commandName === "run" ? buildRunChildEnv(token) : buildTokenChildEnv(token);
-  const opResult = options.supervise
-    ? await superviseOpRun(childArgs, childEnv, secondMs)
-    : await runOpChild(childArgs, timeoutMs, childEnv);
+  const opResult =
+    supervisedArgs === undefined
+      ? await runOpChild(runArgs, timeoutMs, childEnv)
+      : await superviseOpRun(supervisedArgs, childEnv, secondMs);
 
   if (!opResult.ok) {
     return commandFailure(`${opResult.error.message}\n`);

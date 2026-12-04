@@ -2,16 +2,16 @@
  * `--supervise` keeps an `op run` program running on one read of its
  * secrets. `op run` injects the secrets once into a small opchain loop (the
  * supervise child), which restarts the program whenever it exits, with a
- * growing delay. Only after the program has failed for 6 h does the loop end,
- * so opchain reads the secrets again, in case one was rotated. A failed read
- * waits out the same delays before the next one.
+ * growing delay. Only after the program has failed for 6 h does the loop
+ * end, leaving a refresh mark, so opchain reads the secrets again in case one
+ * was rotated. Any other end of `op run`, such as a refused read, waits out
+ * the same delays before the next read.
  */
+
+import { TOKEN_STRIP_PREFIX } from "./run-env.ts";
 
 /** The internal command the supervise child runs as, inside `op run`. */
 export const SUPERVISE_CHILD_COMMAND = "__supervise-child";
-
-/** The supervise child's exit code that asks opchain to read the secrets again. */
-export const SUPERVISE_REFRESH_EXIT_CODE = 75;
 
 /** Delays and windows, in seconds of the policy's time unit. */
 const FIRST_DELAY_SECONDS = 30;
@@ -19,12 +19,15 @@ const MAX_DELAY_SECONDS = 30 * 60;
 const HEALTHY_RUN_SECONDS = 10 * 60;
 const REFRESH_AFTER_SECONDS = 6 * 60 * 60;
 
-/** Test control: the milliseconds in one policy second. */
+/** Milliseconds in one policy second; only a test run from source shortens it. */
+const SECOND_MS = 1_000;
+
+/** Test control, honoured only when opchain runs from source. */
 const SECOND_MS_VARIABLE = "OPCHAIN_TEST_SUPERVISE_SECOND_MS";
 
 /**
- * Consecutive short runs, and when the first of them started. A run lasting
- * HEALTHY_RUN_SECONDS or more clears both.
+ * Consecutive short runs, and when the first of them started, on the
+ * monotonic clock. A run lasting HEALTHY_RUN_SECONDS or more clears both.
  */
 export type SuperviseState = {
   readonly failures: number;
@@ -72,7 +75,7 @@ export function recordExit(
  * Whether the program has failed long enough that the secrets are read again.
  *
  * @param state - Current state.
- * @param nowMs - Now.
+ * @param nowMs - Now, on the same clock as the state.
  * @param secondMs - Milliseconds in one policy second.
  * @returns {boolean} True once it has failed for REFRESH_AFTER_SECONDS.
  */
@@ -87,53 +90,85 @@ export function shouldRefresh(
   );
 }
 
-/**
- * The milliseconds in one policy second: 1000 unless a test shortens it.
- *
- * @returns {number} Milliseconds per policy second.
- */
-export function resolveSuperviseSecondMs(): number {
-  const raw = process.env[SECOND_MS_VARIABLE];
-  const parsed = raw === undefined ? Number.NaN : Number.parseInt(raw, 10);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 1_000;
+/** Whether this opchain is the compiled binary rather than a run from source. */
+function isCompiled(): boolean {
+  return Bun.main.startsWith("/$bunfs/");
 }
 
 /**
- * The argv that starts this opchain again: the binary alone when compiled,
- * else the runtime and the entry script.
+ * Milliseconds in one policy second. The compiled binary always uses 1000, so
+ * the released command has no timing control; a test run from source may
+ * shorten it to between 1 and 1000.
+ *
+ * @param requested - The test's requested value, or undefined.
+ * @returns {number} Milliseconds per policy second.
+ */
+export function superviseSecondMs(requested: string | undefined): number {
+  if (isCompiled() || requested === undefined) {
+    return SECOND_MS;
+  }
+  const parsed = Number.parseInt(requested, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= SECOND_MS
+    ? parsed
+    : SECOND_MS;
+}
+
+/**
+ * The test's requested policy second, from opchain's own environment.
+ *
+ * @returns {string | undefined} The raw value, or undefined.
+ */
+export function requestedSecondMs(): string | undefined {
+  return process.env[SECOND_MS_VARIABLE];
+}
+
+/**
+ * The argv that starts this opchain again with no `.env` or `bunfig.toml`
+ * loaded: the binary alone when compiled (built without autoloading), else
+ * the runtime with autoloading off and the entry script.
  *
  * @returns {readonly string[]} The command that runs opchain.
  */
 export function selfCommand(): readonly string[] {
-  return Bun.main.startsWith("/$bunfs/")
+  return isCompiled()
     ? [process.execPath]
-    : [process.execPath, Bun.main];
+    : [process.execPath, "--no-env-file", Bun.main];
 }
 
+/** The parts of `op run [flags] -- <program...>` the supervised argv is built from. */
+export type SupervisedRun = {
+  /** `run` and its flags, up to and including `--`. */
+  readonly opRun: readonly string[];
+  readonly program: readonly string[];
+  readonly passToken: boolean;
+};
+
 /**
- * Puts the supervise child in front of the `op run` program.
+ * The `op` arguments that start the supervise child in front of the program.
  *
- * @param childArgs - The `op` arguments, program last.
- * @param programLength - How many trailing tokens are the program and its arguments.
+ * @param run - The parsed `op run`.
  * @param self - The command that runs opchain.
- * @param secondMs - Milliseconds in one policy second, passed to the child.
- * @returns {readonly string[]} The `op` arguments with the child inserted.
+ * @param secondMs - Milliseconds in one policy second.
+ * @param refreshFile - Where the child leaves its refresh mark.
+ * @returns {readonly string[]} The `op` arguments.
  */
 export function superviseArgs(
-  childArgs: readonly string[],
-  programLength: number,
+  run: SupervisedRun,
   self: readonly string[],
   secondMs: number,
+  refreshFile: string,
 ): readonly string[] {
-  const programStart = childArgs.length - programLength;
   return [
-    ...childArgs.slice(0, programStart),
+    ...run.opRun,
+    ...(run.passToken ? [] : TOKEN_STRIP_PREFIX),
     ...self,
     SUPERVISE_CHILD_COMMAND,
     "--second-ms",
     String(secondMs),
+    "--refresh-file",
+    refreshFile,
     "--",
-    ...childArgs.slice(programStart),
+    ...run.program,
   ];
 }
 

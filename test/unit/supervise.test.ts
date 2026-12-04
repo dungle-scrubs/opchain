@@ -6,6 +6,7 @@ import {
   shouldRefresh,
   SUPERVISE_CHILD_COMMAND,
   superviseArgs,
+  superviseSecondMs,
 } from "../../src/op/supervise.ts";
 
 const SECOND = 1_000;
@@ -69,21 +70,14 @@ describe("superviseArgs", () => {
   test("puts the loop between the token strip and the program", () => {
     expect(
       superviseArgs(
-        [
-          "run",
-          "--env-file",
-          "a.env.op",
-          "--",
-          "/usr/bin/env",
-          "-u",
-          "OP_SERVICE_ACCOUNT_TOKEN",
-          "OP_BIOMETRIC_UNLOCK_ENABLED=false",
-          "node",
-          "app.js",
-        ],
-        2,
+        {
+          opRun: ["run", "--env-file", "a.env.op", "--"],
+          program: ["node", "app.js"],
+          passToken: false,
+        },
         self,
         SECOND,
+        "/tmp/mark/refresh",
       ),
     ).toEqual([
       "run",
@@ -98,15 +92,22 @@ describe("superviseArgs", () => {
       SUPERVISE_CHILD_COMMAND,
       "--second-ms",
       "1000",
+      "--refresh-file",
+      "/tmp/mark/refresh",
       "--",
       "node",
       "app.js",
     ]);
   });
 
-  test("passes a program's own -- through untouched", () => {
+  test("with --pass-token, starts the loop with no token strip and keeps a program's own --", () => {
     expect(
-      superviseArgs(["run", "--", "prog", "--", "x"], 3, self, SECOND),
+      superviseArgs(
+        { opRun: ["run", "--"], program: ["prog", "--", "x"], passToken: true },
+        self,
+        SECOND,
+        "/tmp/mark/refresh",
+      ),
     ).toEqual([
       "run",
       "--",
@@ -114,10 +115,23 @@ describe("superviseArgs", () => {
       SUPERVISE_CHILD_COMMAND,
       "--second-ms",
       "1000",
+      "--refresh-file",
+      "/tmp/mark/refresh",
       "--",
       "prog",
       "--",
       "x",
     ]);
+  });
+});
+
+describe("superviseSecondMs", () => {
+  test("is 1000 unless a run from source asks for 1 to 1000", () => {
+    expect(superviseSecondMs(undefined)).toBe(1_000);
+    expect(superviseSecondMs("10")).toBe(10);
+    expect(superviseSecondMs("1")).toBe(1);
+    expect(superviseSecondMs("0")).toBe(1_000);
+    expect(superviseSecondMs("3000000")).toBe(1_000);
+    expect(superviseSecondMs("x")).toBe(1_000);
   });
 });

@@ -8,6 +8,18 @@ export type RunEnvPlan =
   | { readonly kind: "strip"; readonly args: readonly string[] };
 
 /**
+ * What `op run` starts in front of the program, unless `--pass-token`: it
+ * drops the service-account token and turns off the 1Password app
+ * integration for everything after it.
+ */
+export const TOKEN_STRIP_PREFIX: readonly string[] = [
+  "/usr/bin/env",
+  "-u",
+  "OP_SERVICE_ACCOUNT_TOKEN",
+  "OP_BIOMETRIC_UNLOCK_ENABLED=false",
+];
+
+/**
  * Plans the `op run` program environment.
  *
  * Without `--pass-token`, the program after the first `--` starts through
@@ -33,10 +45,7 @@ export function planRunEnv(opArgs: readonly string[]): RunEnvPlan {
     kind: "strip",
     args: [
       ...opArgs.slice(0, separatorIndex + 1),
-      "/usr/bin/env",
-      "-u",
-      "OP_SERVICE_ACCOUNT_TOKEN",
-      "OP_BIOMETRIC_UNLOCK_ENABLED=false",
+      ...TOKEN_STRIP_PREFIX,
       ...opArgs.slice(separatorIndex + 1),
     ],
   };

@@ -108,8 +108,9 @@ opchain starts the program again whenever it exits, 30 s after the first exit
 and twice as long after each one up to 30 min. A run of 10 min or more starts
 the delays over. After 6 h of failing it reads the secrets again, in case one
 was rotated. A read that fails waits out the same delays. SIGTERM, SIGINT or
-SIGHUP stops the program and opchain, and opchain exits with the program's
-code. Each restart writes one line to stderr.
+SIGHUP stops the program and opchain. opchain exits with the program's code,
+or with 128 plus the signal number when the signal arrives during a delay.
+Each restart writes one line to stderr.
 
 ### Run one `op` command
 

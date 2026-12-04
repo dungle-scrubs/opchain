@@ -1,22 +1,30 @@
 import { spawn } from "node:child_process";
-import { constants as osConstants } from "node:os";
+import { writeFileSync } from "node:fs";
 
+import {
+  signalNumber,
+  type StopWatch,
+  watchStopSignals,
+} from "./stop-signals.ts";
 import {
   formatDuration,
   INITIAL_SUPERVISE_STATE,
   recordExit,
   shouldRefresh,
-  SUPERVISE_REFRESH_EXIT_CODE,
+  superviseSecondMs,
   type SuperviseState,
 } from "./supervise.ts";
-
-/** Stop signals: each ends supervision and reaches the running program. */
-const STOP_SIGNALS: readonly NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
 
 /** Exit code when the program cannot be started at all, as a shell reports it. */
 const NOT_STARTED_EXIT_CODE = 127;
 
 const PREFIX = "opchain --supervise:";
+
+type ChildArgs = {
+  readonly secondMs: number;
+  readonly refreshFile: string;
+  readonly program: readonly [string, ...string[]];
+};
 
 type ProgramExit = {
   readonly exitCode: number;
@@ -24,68 +32,75 @@ type ProgramExit = {
 };
 
 /**
- * Parses `--second-ms <n> -- <program...>`, the only shape opchain sends.
+ * Parses `--second-ms <n> --refresh-file <path> -- <program...>`, the only
+ * shape opchain builds.
  *
  * @param argv - Arguments after the internal command name.
- * @returns {{ secondMs: number; program: readonly string[] } | null} The parsed shape, or null.
+ * @returns {ChildArgs | null} The parsed shape, or null when malformed.
  */
-function parseChildArgs(
-  argv: readonly string[],
-): { readonly secondMs: number; readonly program: readonly string[] } | null {
-  if (argv[0] !== "--second-ms" || argv[2] !== "--" || argv.length < 4) {
+function parseChildArgs(argv: readonly string[]): ChildArgs | null {
+  const [secondFlag, second, refreshFlag, refreshFile, separator, command] =
+    argv;
+  if (
+    secondFlag !== "--second-ms" ||
+    second === undefined ||
+    refreshFlag !== "--refresh-file" ||
+    refreshFile === undefined ||
+    refreshFile === "" ||
+    separator !== "--" ||
+    command === undefined ||
+    command === ""
+  ) {
     return null;
   }
-  const secondMs = Number.parseInt(argv[1] ?? "", 10);
-  if (!Number.isSafeInteger(secondMs) || secondMs <= 0) {
-    return null;
-  }
-  return { secondMs, program: argv.slice(3) };
+  return {
+    secondMs: superviseSecondMs(second),
+    refreshFile,
+    program: [command, ...argv.slice(6)],
+  };
 }
 
 /**
- * Maps a signal name to its operating-system number.
- *
- * @param signal - Signal name.
- * @returns {number} Signal number, or 0 for a name the table lacks.
- */
-function signalNumber(signal: NodeJS.Signals): number {
-  return (
-    (osConstants.signals as Record<string, number | undefined>)[signal] ?? 0
-  );
-}
-
-/**
- * Runs the program once, forwarding stop signals to it.
+ * Runs the program once, with stop signals forwarded to it.
  *
  * @param program - The program and its arguments.
- * @param onStart - Receives the stop forwarder while the program runs.
+ * @param stops - The loop's stop watch.
  * @returns {Promise<ProgramExit>} How it ended.
  */
 function runProgram(
-  program: readonly string[],
-  onStart: (forward: ((signal: NodeJS.Signals) => void) | undefined) => void,
+  program: readonly [string, ...string[]],
+  stops: StopWatch,
 ): Promise<ProgramExit> {
-  const [command, ...args] = program as [string, ...string[]];
+  const [command, ...args] = program;
   return new Promise((resolve) => {
-    const child = spawn(command, args, { stdio: "inherit" });
-    onStart((signal) => {
+    const notStarted = (code: string | undefined): void => {
+      stops.forwardTo(undefined);
+      resolve({
+        exitCode: NOT_STARTED_EXIT_CODE,
+        description: `could not start (${code ?? "error"})`,
+      });
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(command, args, { stdio: "inherit" });
+    } catch (error) {
+      notStarted((error as NodeJS.ErrnoException).code);
+      return;
+    }
+    stops.forwardTo((signal) => {
       child.kill(signal);
     });
     child.on("error", (error: NodeJS.ErrnoException) => {
-      onStart(undefined);
-      resolve({
-        exitCode: NOT_STARTED_EXIT_CODE,
-        description: `could not start (${error.code ?? "error"})`,
-      });
+      notStarted(error.code);
     });
     child.on("exit", (code, signal) => {
-      onStart(undefined);
+      stops.forwardTo(undefined);
       resolve(
         signal === null
           ? { exitCode: code ?? 1, description: `exited with ${code ?? 1}` }
           : {
               exitCode: 128 + signalNumber(signal),
-              description: `was ended by ${signal}`,
+              description: `was ended by ${signal} (${128 + signalNumber(signal)})`,
             },
       );
     });
@@ -93,13 +108,35 @@ function runProgram(
 }
 
 /**
+ * Leaves the refresh mark and says why.
+ *
+ * @param refreshFile - Where opchain looks for the mark.
+ * @param failingMs - How long the program has failed.
+ * @param secondMs - Milliseconds in one policy second.
+ * @returns {number} The exit code; opchain reads the mark, not the code.
+ */
+function refresh(
+  refreshFile: string,
+  failingMs: number,
+  secondMs: number,
+): number {
+  writeFileSync(refreshFile, "", { mode: 0o600 });
+  process.stderr.write(
+    `${PREFIX} the program has failed for ${formatDuration(failingMs, secondMs)}; reading the secrets again now.\n`,
+  );
+  return 0;
+}
+
+/**
  * The supervise child: runs inside `op run`, so it holds the injected
  * secrets, and restarts the program each time it exits until a stop signal
- * arrives. It prints no environment value and no program argument.
+ * arrives or the program has failed for 6 h. It prints no environment value
+ * and no program argument.
  *
  * @param argv - Arguments after the internal command name.
- * @returns {Promise<number>} The program's exit code after a stop, the
- *   refresh code after 6 h of failing, or 2 for a malformed command line.
+ * @returns {Promise<number>} The program's exit code after a stop (128 plus
+ *   the signal number during a delay), 0 after leaving the refresh mark, or 2
+ *   for a malformed command line.
  */
 export async function runSuperviseChild(
   argv: readonly string[],
@@ -107,64 +144,45 @@ export async function runSuperviseChild(
   const parsed = parseChildArgs(argv);
   if (parsed === null) {
     process.stderr.write(
-      `${PREFIX} internal command line is malformed; it is started only by opchain --supervise.\n`,
+      `${PREFIX} the internal command line is malformed; opchain --supervise starts it.\n`,
     );
     return 2;
   }
-  const { secondMs, program } = parsed;
-
-  let stopSignal: NodeJS.Signals | undefined;
-  let forward: ((signal: NodeJS.Signals) => void) | undefined;
-  let wake: (() => void) | undefined;
-  const handlers = new Map<NodeJS.Signals, () => void>();
-  for (const signal of STOP_SIGNALS) {
-    const handler = (): void => {
-      stopSignal ??= signal;
-      forward?.(signal);
-      wake?.();
-    };
-    process.on(signal, handler);
-    handlers.set(signal, handler);
-  }
-
+  const { secondMs, refreshFile, program } = parsed;
+  const stops = watchStopSignals();
   try {
     let state: SuperviseState = INITIAL_SUPERVISE_STATE;
     for (;;) {
-      const startedMs = Date.now();
-      const exit = await runProgram(program, (next) => {
-        forward = next;
-      });
-      if (stopSignal !== undefined) {
+      const startedMs = performance.now();
+      const exit = await runProgram(program, stops);
+      if (stops.stopped() !== undefined) {
         return exit.exitCode;
       }
-      const endedMs = Date.now();
+      const endedMs = performance.now();
       const recorded = recordExit(state, startedMs, endedMs, secondMs);
       state = recorded.state;
+      const failingMs = (now: number): number =>
+        now - (state.failingSinceMs ?? now);
       const ran = formatDuration(endedMs - startedMs, secondMs);
       if (shouldRefresh(state, endedMs, secondMs)) {
         process.stderr.write(
-          `${PREFIX} the program ${exit.description} after ${ran}, failing for ${formatDuration(endedMs - (state.failingSinceMs ?? endedMs), secondMs)}; reading the secrets again.\n`,
+          `${PREFIX} the program ${exit.description} after ${ran}.\n`,
         );
-        return SUPERVISE_REFRESH_EXIT_CODE;
+        return refresh(refreshFile, failingMs(endedMs), secondMs);
       }
       process.stderr.write(
         `${PREFIX} the program ${exit.description} after ${ran}; restarting in ${formatDuration(recorded.delayMs, secondMs)}.\n`,
       );
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, recorded.delayMs);
-        wake = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-      });
-      wake = undefined;
-      if (stopSignal !== undefined) {
-        return 128 + signalNumber(stopSignal);
+      if (await stops.sleep(recorded.delayMs)) {
+        return 128 + signalNumber(stops.stopped() ?? "SIGTERM");
+      }
+      // A delay can carry the failing stretch past the deadline.
+      const now = performance.now();
+      if (shouldRefresh(state, now, secondMs)) {
+        return refresh(refreshFile, failingMs(now), secondMs);
       }
     }
   } finally {
-    for (const [signal, handler] of handlers) {
-      process.removeListener(signal, handler);
-    }
+    stops.dispose();
   }
 }

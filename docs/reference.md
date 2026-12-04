@@ -98,7 +98,7 @@ resolution, config load, or child spawn. The op argv must be exactly `read`
 plus one `op://` reference: every out-file spelling, global flag, `--`
 separator, unknown dash token, extra or missing reference, second command
 word, and non-read path are refused as `opchain: relay: grammar`. `--value-fd`
-with `--allow-reveal` or `--pass-token` is also refused as `grammar`.
+with `--allow-reveal`, `--pass-token` or `--supervise` is also refused as `grammar`.
 
 One overall deadline - the `OPCHAIN_OP_TIMEOUT_MS` value - covers token
 resolution, the `op` child, and the descriptor write. Acceptance is a child
@@ -109,7 +109,7 @@ and print exactly one stable identifier on stderr:
 
 | Identifier | Meaning |
 | --- | --- |
-| `opchain: relay: grammar` | Out-of-grammar op argv, out-file spelling, `--allow-reveal` or `--pass-token` mix, non-read path |
+| `opchain: relay: grammar` | Out-of-grammar op argv, out-file spelling, `--allow-reveal`, `--pass-token` or `--supervise` mix, non-read path |
 | `opchain: relay: descriptor-not-open` | The fd number does not parse or the descriptor is not open |
 | `opchain: relay: descriptor-standard` | The fd is 0, 1, or 2 |
 | `opchain: relay: descriptor-not-pipe` | The fd is not a pipe or socket (TTY, regular file, directory, device) |
@@ -147,25 +147,34 @@ An ambient `OP_SERVICE_ACCOUNT_TOKEN` in the parent environment is stripped from
 
 `opchain <identity> --supervise op run [flags] -- <program>` runs `op run`
 with opchain's own loop, the supervise child, in front of the program:
-`op run ... -- /usr/bin/env -u OP_SERVICE_ACCOUNT_TOKEN ... opchain __supervise-child --second-ms 1000 -- <program>`.
+`op run ... -- /usr/bin/env -u OP_SERVICE_ACCOUNT_TOKEN ... opchain __supervise-child --second-ms 1000 --refresh-file <mark> -- <program>`.
 `op run` injects the env file's values into the supervise child once, and the
 child passes them to each start of the program.
 
 - The program restarts after every exit, exit 0 included. The first delay is
   30 s; each later one doubles, up to 30 min. A run of 10 min or more starts
   the delays over.
-- After 6 h of failing, the supervise child exits 75 and opchain starts
+- Once the program has failed for 6 h, checked after each exit and after
+  each delay, the supervise child leaves a mark in a private temporary
+  directory opchain made and exits. Finding the mark, opchain starts
   `op run` again at once, which reads the secrets again.
-- When `op run` ends any other way, for example a refused or rate-limited
-  read, opchain waits out the same delays before the next read.
+- When `op run` ends without the mark, whatever its exit code, for example a
+  refused or rate-limited read, opchain waits out the same delays before the
+  next read.
 - SIGTERM, SIGINT and SIGHUP reach the program. Nothing restarts, and opchain
   exits with the program's code, or 128 plus the signal number when the
   signal arrives during a delay.
 - Each restart and each new read writes one `opchain --supervise:` line to
   stderr: how the program or `op run` ended, how long it ran, and the next
   delay. The lines carry no argument and no environment value.
-- `__supervise-child` is internal: opchain runs it before reading config, and
-  it refuses any command line opchain does not build.
+- `__supervise-child` is internal: opchain runs it before reading config or
+  the Keychain, and it refuses a command line that does not have the shape
+  above. The compiled binary always uses 1000 ms seconds, whatever
+  `--second-ms` says.
+- The compiled binary loads no `.env` or `bunfig.toml` from the working
+  directory, so neither the supervise child nor a plain `op run` takes
+  variables from a `.env` there. Run from source, opchain starts the child
+  with `bun --no-env-file`.
 
 ## oprun
 
@@ -214,7 +223,7 @@ then selects that profile explicitly.
 | `OPCHAIN_OP_PATH` | `op` | `op` executable path override. |
 | `OPCHAIN_SECURITY_PATH` | `/usr/bin/security` | `security` executable path override. |
 | `OPCHAIN_LEGACY_CONFIG_PATH`, `OPCHAIN_LEGACY_EXPIRES_PATH` | v1 paths | Legacy input paths for `migrate-v1`. |
-| `OPCHAIN_TEST_SUPERVISE_SECOND_MS` | `1000` | Milliseconds in one second of the `--supervise` delays. For the test suite. |
+| `OPCHAIN_TEST_SUPERVISE_SECOND_MS` | `1000` | Milliseconds in one second of the `--supervise` delays, 1 to 1000. For the test suite: only a run from source reads it; the compiled binary ignores it. |
 
 The path overrides exist for the test suite and for pointing opchain at instrumented binaries.
 
