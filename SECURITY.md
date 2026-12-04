@@ -89,7 +89,10 @@ adds nothing from a `.env` in the working directory to the program's
 environment. Run from source, `bun run` loads that `.env` into opchain's own
 environment, which `op run` passes on minus `OP_` and `OPCHAIN_` variables,
 as for any variable the caller sets; the supervise child itself is started
-with `bun --no-env-file`, though it still loads `bunfig.toml`.
+with `bun --no-env-file`, though it still loads `bunfig.toml`. A preload
+that file names runs in the child before it removes the token, as it already
+runs in the source-run opchain that reads the token; run opchain from source
+only in a working directory you trust.
 
 ### `auto` mode is fail-closed
 

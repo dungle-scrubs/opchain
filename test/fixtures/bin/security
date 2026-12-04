@@ -18,6 +18,15 @@ if [[ "${1:-}" == "find-generic-password" && "${2:-}" == "-w" && "${3:-}" == "-s
   if [[ -n "${OPCHAIN_TEST_SECURITY_TOKEN_LOG:-}" ]]; then
     { printf 'service=%s\n' "$4"; printf 'account=%s\n' "$6"; } > "$OPCHAIN_TEST_SECURITY_TOKEN_LOG"
   fi
+  if [[ -n "${OPCHAIN_TEST_SECURITY_TOKEN_FILE:-}" ]]; then
+    # A token that can change between reads; no file means no Keychain item.
+    if [[ ! -f "$OPCHAIN_TEST_SECURITY_TOKEN_FILE" ]]; then
+      printf 'security: The specified item could not be found in the keychain.\n' >&2
+      exit 44
+    fi
+    cat "$OPCHAIN_TEST_SECURITY_TOKEN_FILE"
+    exit 0
+  fi
   printf '%s\n' "${OPCHAIN_TEST_SECURITY_TOKEN:-}"
   exit 0
 fi

@@ -20,7 +20,7 @@ import {
 import {
   formatDuration,
   INITIAL_SUPERVISE_STATE,
-  recordExit,
+  recordFailedRead,
   requestedSecondMs,
   selfCommand,
   superviseArgs,
@@ -31,6 +31,7 @@ import {
 import { buildRunChildEnv, buildTokenChildEnv } from "../cli/child-env.ts";
 import type { CommandRequest } from "../cli/command-request.ts";
 import type { CliOptions } from "../cli/options.ts";
+import type { RuntimeResult } from "../cli/result.ts";
 import {
   formatOpTimeoutMessage,
   resolveOpTimeoutMs,
@@ -43,7 +44,10 @@ import {
   type CommandResult,
 } from "../cli/result.ts";
 import { writeTelemetry } from "../cli/telemetry.ts";
-import { resolveIdentityContext } from "../cli/token-context.ts";
+import {
+  resolveIdentityContext,
+  resolveTokenForAccount,
+} from "../cli/token-context.ts";
 
 /**
  * Grace period after SIGTERM before escalating a stuck `op` child to SIGKILL.
@@ -196,14 +200,20 @@ function takeRefreshMark(refreshFile: string): boolean {
  * waits out the supervise delays, so a refused or rate-limited account is not
  * asked again every few seconds, whatever exit code `op` used.
  *
+ * Every read after the first gets the account's token again, so a token
+ * replaced in the Keychain reaches the next read; a token that cannot be got
+ * is a failed read too.
+ *
  * @param childArgs - Builds the `op` arguments for one refresh-mark path.
- * @param env - Environment for the delegated `op` process.
+ * @param env - Environment for the first `op` process.
+ * @param readEnv - Builds the environment again, with the current token, for each later read.
  * @param secondMs - Milliseconds in one policy second.
  * @returns {Promise<OpChildResult>} The last run's result once stopped, or a spawn error.
  */
 async function superviseOpRun(
   childArgs: (refreshFile: string) => readonly string[],
   env: NodeJS.ProcessEnv,
+  readEnv: () => Promise<RuntimeResult<NodeJS.ProcessEnv>>,
   secondMs: number,
 ): Promise<OpChildResult> {
   const markDir = mkdtempSync(join(tmpdir(), "opchain-supervise-"));
@@ -212,28 +222,48 @@ async function superviseOpRun(
   const stops = watchStopSignals();
   try {
     let state: SuperviseState = INITIAL_SUPERVISE_STATE;
+    let nextEnv: RuntimeResult<NodeJS.ProcessEnv> = { ok: true, value: env };
+    // The first pass always runs op, so a stop during a delay reports a real run.
+    let last: Extract<OpChildResult, { ok: true }> = {
+      exitCode: 0,
+      ok: true,
+      stderrBytes: 0,
+      stdoutBytes: 0,
+      timedOut: false,
+    };
     for (;;) {
-      const startedMs = performance.now();
-      const result = await runOpChild(args, null, env);
-      if (!result.ok || stops.stopped() !== undefined) {
-        return result;
+      // A stop while the token was being got ends here, before another read.
+      const stopped = stops.stopped();
+      if (stopped !== undefined) {
+        return { ...last, exitCode: 128 + signalNumber(stopped) };
       }
-      if (takeRefreshMark(refreshFile)) {
-        state = INITIAL_SUPERVISE_STATE;
-        continue;
+      let why: string;
+      if (nextEnv.ok) {
+        const startedMs = performance.now();
+        const result = await runOpChild(args, null, nextEnv.value);
+        if (!result.ok || stops.stopped() !== undefined) {
+          return result;
+        }
+        last = result;
+        if (takeRefreshMark(refreshFile)) {
+          state = INITIAL_SUPERVISE_STATE;
+          nextEnv = await readEnv();
+          continue;
+        }
+        why = `op run ended with ${last.exitCode} after ${formatDuration(performance.now() - startedMs, secondMs)}`;
+      } else {
+        why = `could not get the token (${nextEnv.error.trim()})`;
       }
-      const endedMs = performance.now();
-      // However long it took, an op run that ends without the mark is a
-      // failed read, so its delays only grow.
-      const recorded = recordExit(state, endedMs, endedMs, secondMs);
+      const recorded = recordFailedRead(state, performance.now(), secondMs);
       state = recorded.state;
       process.stderr.write(
-        `opchain --supervise: op run ended with ${result.exitCode} after ${formatDuration(endedMs - startedMs, secondMs)}; reading again in ${formatDuration(recorded.delayMs, secondMs)}.\n`,
+        `opchain --supervise: ${why}; reading again in ${formatDuration(recorded.delayMs, secondMs)}.\n`,
       );
       const stopSignal = await stops.sleep(recorded.delayMs);
       if (stopSignal !== undefined) {
-        return { ...result, exitCode: 128 + signalNumber(stopSignal) };
+        return { ...last, exitCode: 128 + signalNumber(stopSignal) };
       }
+      nextEnv = await readEnv();
     }
   } finally {
     stops.dispose();
@@ -445,7 +475,21 @@ export async function runIdentityOp(
   const opResult =
     supervisedArgs === undefined
       ? await runOpChild(runArgs, timeoutMs, childEnv)
-      : await superviseOpRun(supervisedArgs, childEnv, secondMs);
+      : await superviseOpRun(
+          supervisedArgs,
+          childEnv,
+          async () => {
+            const fresh = await resolveTokenForAccount(
+              options,
+              resolvedProfile.accountName,
+              options.allowEnvToken,
+            );
+            return fresh.ok
+              ? { ok: true, value: buildRunChildEnv(fresh.value) }
+              : fresh;
+          },
+          secondMs,
+        );
 
   if (!opResult.ok) {
     return commandFailure(`${opResult.error.message}\n`);

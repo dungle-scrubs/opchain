@@ -6,7 +6,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 
 import { APP_INTEGRATION_OFF, STRIPPED_TOKEN_VARIABLE } from "./run-env.ts";
 import {
@@ -90,7 +90,9 @@ function pathOf(command: string): string {
   }
   for (const dir of (process.env.PATH ?? "").split(":")) {
     // An empty entry is the working directory; `./` keeps the name a path.
-    const candidate = dir === "" ? `./${command}` : join(dir, command);
+    // Plain concatenation, as execvp does: `join` would fold a `..` after a
+    // symlinked entry lexically and name a different file than the kernel.
+    const candidate = dir === "" ? `./${command}` : `${dir}/${command}`;
     try {
       accessSync(candidate, constants.X_OK);
       if (statSync(candidate).isFile()) {

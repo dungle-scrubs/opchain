@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -220,6 +221,29 @@ describe("op run --supervise", () => {
     rmSync(failsDir, { recursive: true, force: true });
   }, 30_000);
 
+  test("a stop while the token is being got again ends before another read", async () => {
+    const failsDir = mkdtempSync(join(tmpdir(), "opchain-token-stop-"));
+    const failsFile = join(failsDir, "n");
+    writeFileSync(failsFile, "1\n");
+    // Each token lookup takes 3 s; the delay after the refused read is 30 ms.
+    const run = startSupervised('touch "$DIR/up"; exec sleep 60', 1, {
+      env: {
+        OPCHAIN_TEST_OP_RUN_FAILS_FILE: failsFile,
+        OPCHAIN_TEST_SECURITY_SLEEP_MS: "3000",
+      },
+    });
+    await waitUntil(
+      () => run.stderr().includes("reading again in 30s"),
+      20_000,
+    );
+    await sleep(1_000);
+    run.proc.kill("SIGTERM");
+    expect(await run.exited).toBe(143);
+    expect(run.calls().map((call) => call.arg)).toEqual(["run"]);
+    expect(existsSync(join(run.dir, "up"))).toBe(false);
+    rmSync(failsDir, { recursive: true, force: true });
+  }, 30_000);
+
   for (const [signal, status] of [
     ["SIGTERM", 42],
     ["SIGINT", 43],
@@ -310,6 +334,44 @@ describe("op run --supervise", () => {
     expect(run.stderr()).toMatch(/reading again in 60s\.$/m);
     rmSync(failsDir, { recursive: true, force: true });
   }, 30_000);
+
+  test("each read gets the token again, and a token that cannot be got is a failed read", async () => {
+    const work = mkdtempSync(join(tmpdir(), "opchain-token-rotate-"));
+    const tokenFile = join(work, "token");
+    const failsFile = join(work, "n");
+    const tokensLog = join(work, "tokens");
+    writeFileSync(tokenFile, "old-token\n");
+    writeFileSync(failsFile, "1\n");
+    // 30 policy seconds is 600 ms here, time enough to change the token.
+    const run = startSupervised(FAILS_TWICE.replace("-ge 3", "-ge 1"), 20, {
+      env: {
+        OPCHAIN_TEST_OP_RUN_FAILS_FILE: failsFile,
+        OPCHAIN_TEST_OP_RUN_TOKENS_LOG: tokensLog,
+        OPCHAIN_TEST_SECURITY_TOKEN_FILE: tokenFile,
+      },
+    });
+    // The first read is refused; then the Keychain item goes away.
+    await waitUntil(() => existsSync(tokensLog), 20_000);
+    rmSync(tokenFile);
+    await waitUntil(
+      () => run.stderr().includes("could not get the token"),
+      20_000,
+    );
+    // The token is replaced; the next read uses it.
+    writeFileSync(tokenFile, "new-token\n");
+    await waitUntil(up(run), 20_000);
+
+    expect(readFileSync(tokensLog, "utf8")).toBe("old-token\nnew-token\n");
+    expect(run.stderr()).toMatch(
+      /^opchain --supervise: op run ended with 1 after \d+s; reading again in 30s\.$/m,
+    );
+    expect(run.stderr()).toMatch(
+      /^opchain --supervise: could not get the token \(.+\); reading again in 60s\.$/m,
+    );
+    expect(run.stderr()).not.toContain("old-token");
+    expect(run.stderr()).not.toContain("new-token");
+    rmSync(work, { recursive: true, force: true });
+  }, 60_000);
 
   test("reads the secrets again only after the program has failed for 6 h", async () => {
     // One policy second is 1 ms here, so 6 h of failing takes 21.6 s.
@@ -565,6 +627,35 @@ describe("the supervise child", () => {
     );
     expect(await child.exited).toBe(143);
     expect(readFileSync(join(out, "seen"), "utf8")).toBe("ran\n");
+    rmSync(out, { recursive: true, force: true });
+  }, 30_000);
+
+  test("a no-#! program found through a symlinked PATH entry ending in .. is the file the kernel finds", async () => {
+    const out = mkdtempSync(join(tmpdir(), "opchain-no-shebang-symlink-"));
+    mkdirSync(join(out, "a", "b", "real"), { recursive: true });
+    symlinkSync(join(out, "a", "b", "real"), join(out, "link"));
+    const body = (which: string) =>
+      `echo ${which} > "${out}/seen"\nkill -TERM $PPID\nsleep 1\n`;
+    // The kernel resolves link/.. to a/b; folding the .. by text gives out.
+    writeFileSync(join(out, "a", "b", "sym-prog"), body("kernel"), {
+      mode: 0o755,
+    });
+    writeFileSync(join(out, "sym-prog"), body("lexical"), { mode: 0o755 });
+    const child = startChild(
+      [
+        "--second-ms",
+        "10",
+        "--refresh-file",
+        join(out, "mark"),
+        "--token",
+        "strip",
+        "--",
+        "sym-prog",
+      ],
+      { path: `${join(out, "link")}/..:${process.env.PATH ?? ""}` },
+    );
+    expect(await child.exited).toBe(143);
+    expect(readFileSync(join(out, "seen"), "utf8")).toBe("kernel\n");
     rmSync(out, { recursive: true, force: true });
   }, 30_000);
 

@@ -107,8 +107,9 @@ opchain primary --read --supervise op run --env-file app.env.op -- ./server
 opchain starts the program again whenever it exits, 30 s after the first exit
 and twice as long after each one up to 30 min. A run of 10 min or more starts
 the delays over. After 6 h of failing it reads the secrets again, in case one
-was rotated. A read that fails waits out the same delays. SIGTERM, SIGINT or
-SIGHUP stops the program and opchain. opchain exits with the program's code,
+was rotated, and each read gets the service-account token from the Keychain
+again. A read that fails waits out the same delays. SIGTERM, SIGINT or
+SIGHUP stops the program and opchain (1Password CLI 2.34.0 or later). opchain exits with the program's code,
 or with 128 plus the signal number when the signal arrives during a delay.
 Each exit of the program, other than one a stop signal caused, writes one
 line to stderr.

@@ -6,6 +6,7 @@ import {
   nextStart,
   parseChildArgs,
   recordExit,
+  recordFailedRead,
   refreshDue,
   SUPERVISE_CHILD_COMMAND,
   superviseArgs,
@@ -50,6 +51,23 @@ describe("recordExit", () => {
 
   test("the time unit scales every delay", () => {
     expect(recordExit(INITIAL_SUPERVISE_STATE, 0, 1, 10).delayMs).toBe(300);
+  });
+});
+
+describe("recordFailedRead", () => {
+  test("never starts the backoff over, however long ago the last failure was", () => {
+    let state = recordFailedRead(INITIAL_SUPERVISE_STATE, 0, SECOND).state;
+    const later = recordFailedRead(state, 12 * MINUTE, SECOND);
+    expect(later.delayMs).toBe(MINUTE);
+    expect(later.state.failingSinceMs).toBe(0);
+    state = later.state;
+    expect(recordFailedRead(state, 5 * HOUR, SECOND).delayMs).toBe(2 * MINUTE);
+  });
+
+  test("starts the failing stretch at the first failed read", () => {
+    const first = recordFailedRead(INITIAL_SUPERVISE_STATE, 7 * SECOND, SECOND);
+    expect(first.state.failingSinceMs).toBe(7 * SECOND);
+    expect(first.delayMs).toBe(30 * SECOND);
   });
 });
 

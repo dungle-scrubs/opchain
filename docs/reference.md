@@ -164,22 +164,31 @@ any env file, so no such file can put the token back.
   supervise child waits only until the 6 h mark, then leaves a mark file in
   a private temporary directory opchain made and exits. A child that wakes
   from a delay past the 6 h mark, for example after being suspended, does
-  the same without starting the program again. Finding the mark, opchain
-  starts `op run` again at once, which reads the secrets again.
+  the same without starting the program again. The child checks the 6 h
+  mark only between runs: a run under way at the mark goes on until the
+  program exits. Finding the mark, opchain starts `op run` again at once,
+  which reads the secrets again.
 - When `op run` ends without the mark, whatever its exit code and however
   long it ran, for example a refused or rate-limited read, opchain waits out
   the same delays before the next read, doubling up to 30 min.
+- Each read after the first gets the account's token again, so a token
+  replaced in the Keychain reaches the next read. A token that cannot be got
+  counts as a failed read and waits out the same delays.
 - An executable file with no `#!` line runs through `/bin/sh`, as a plain
   `op run` starts it.
 - SIGTERM, SIGINT and SIGHUP reach the program. Nothing restarts, and opchain
   exits with the program's code, or 128 plus the signal number when the
-  signal arrives during a delay.
+  signal arrives during a delay. opchain sends the signal to `op`, which
+  passes it on from 1Password CLI 2.34.0; use that version or later, since
+  an older `op` ends without passing it on and leaves the supervise child
+  running.
 - Each exit of the program writes one `opchain --supervise:` line to stderr:
   how it ended, with its exit code (127 when it could not start), how long
   it ran, and the plan made at that exit: the delay before it restarts, or
   before the secrets are read again. A child that wakes past the 6 h mark
   reads again in place of the planned restart and writes one more line saying so. Each
-  `op run` that ends without the mark writes one line the same way. An exit after a stop signal writes none: opchain ends with it. The
+  `op run` that ends without the mark writes one line the same way, as does
+  a read whose token cannot be got. An exit after a stop signal writes none: opchain ends with it. The
   lines carry no argument and no environment value.
 - `--supervise-child` is internal (it starts with `-`, so no identity name
   can collide with it): opchain runs it before reading config or

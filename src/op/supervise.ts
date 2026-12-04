@@ -56,7 +56,41 @@ export function recordExit(
   secondMs: number,
 ): { readonly state: SuperviseState; readonly delayMs: number } {
   const healthy = endedMs - startedMs >= HEALTHY_RUN_SECONDS * secondMs;
-  const before = healthy ? INITIAL_SUPERVISE_STATE : state;
+  // After a healthy run, the failing stretch starts at this exit.
+  return advance(healthy ? INITIAL_SUPERVISE_STATE : state, {
+    failingSinceMs: healthy ? endedMs : startedMs,
+    secondMs,
+  });
+}
+
+/**
+ * Records a failed read of the secrets: however long it took, it never
+ * clears the delays, so a slow refusal still backs off.
+ *
+ * @param state - State before this attempt.
+ * @param endedMs - When the attempt ended.
+ * @param secondMs - Milliseconds in one policy second.
+ * @returns {{ state: SuperviseState; delayMs: number }} The new state and the delay.
+ */
+export function recordFailedRead(
+  state: SuperviseState,
+  endedMs: number,
+  secondMs: number,
+): { readonly state: SuperviseState; readonly delayMs: number } {
+  return advance(state, { failingSinceMs: endedMs, secondMs });
+}
+
+/**
+ * Counts one more failure and gives the delay it earns.
+ *
+ * @param before - State the failure adds to.
+ * @param opts - When the failing stretch starts if this is its first failure, and the policy second.
+ * @returns {{ state: SuperviseState; delayMs: number }} The new state and the delay.
+ */
+function advance(
+  before: SuperviseState,
+  opts: { readonly failingSinceMs: number; readonly secondMs: number },
+): { readonly state: SuperviseState; readonly delayMs: number } {
   const failures = before.failures + 1;
   const delaySeconds = Math.min(
     FIRST_DELAY_SECONDS * 2 ** (failures - 1),
@@ -65,10 +99,10 @@ export function recordExit(
   return {
     state: {
       failures,
-      // After a healthy run, the failing stretch starts at this exit.
-      failingSinceMs: before.failingSinceMs ?? (healthy ? endedMs : startedMs),
+      // A failing stretch already under way keeps its start.
+      failingSinceMs: before.failingSinceMs ?? opts.failingSinceMs,
     },
-    delayMs: delaySeconds * secondMs,
+    delayMs: delaySeconds * opts.secondMs,
   };
 }
 
