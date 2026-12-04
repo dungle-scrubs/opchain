@@ -139,7 +139,7 @@ By default, the service-account token authenticates `op`, while the program
 receives only the item values it needs:
 
 - The service-account token is injected as `OP_SERVICE_ACCOUNT_TOKEN` into the delegated `op` process. Provider children receive a sanitized environment without ambient token values.
-- The delegated `op run` receives the caller's environment minus `OP_` and `OPCHAIN_` variables, except the fixture controls `OPCHAIN_TEST_OP_*`. This prevents ambient 1Password settings from changing its authentication. Its program starts through `/usr/bin/env -u OP_SERVICE_ACCOUNT_TOKEN OP_BIOMETRIC_UNLOCK_ENABLED=false`, unless `--pass-token` is given. The program receives resolved values from its env file but does not inherit the service token by default. `--pass-token` removes this protection for programs that call `op` themselves.
+- The delegated `op run` receives the caller's environment minus `OP_` and `OPCHAIN_` variables, except the fixture controls `OPCHAIN_TEST_OP_*`. This prevents ambient 1Password settings from changing its authentication. Its program starts through `/usr/bin/env -u OP_SERVICE_ACCOUNT_TOKEN OP_BIOMETRIC_UNLOCK_ENABLED=false`, unless `--pass-token` is given; with `--supervise`, the supervise child drops the same two variables instead (see [Supervised op run](#supervised-op-run)). The program receives resolved values from its env file but does not inherit the service token by default. `--pass-token` removes this protection for programs that call `op` themselves.
 
 An ambient `OP_SERVICE_ACCOUNT_TOKEN` in the parent environment is stripped from every `op` child and replaced with the Keychain-resolved token. Ambient env tokens participate in resolution only when `--allow-env-token` is passed and `OPCHAIN_TOKEN_OVERRIDE` is set.
 
@@ -147,26 +147,32 @@ An ambient `OP_SERVICE_ACCOUNT_TOKEN` in the parent environment is stripped from
 
 `opchain <identity> --supervise op run [flags] -- <program>` runs `op run`
 with opchain's own loop, the supervise child, in front of the program:
-`op run ... -- /usr/bin/env -u OP_SERVICE_ACCOUNT_TOKEN ... opchain __supervise-child --second-ms 1000 --refresh-file <mark> -- <program>`.
+`op run ... -- opchain __supervise-child --second-ms 1000 --refresh-file <mark> --token strip -- <program>`.
 `op run` injects the env file's values into the supervise child once, and the
-child passes them to each start of the program.
+child passes them to each start of the program. Unless `--pass-token` is
+given (`--token pass`), the child first removes `OP_SERVICE_ACCOUNT_TOKEN`
+from its own environment and sets `OP_BIOMETRIC_UNLOCK_ENABLED=false`, as
+`/usr/bin/env` does for a plain `op run`. It does so after Bun has loaded
+any env file, so no such file can put the token back.
 
 - The program restarts after every exit, exit 0 included. The first delay is
   30 s; each later one doubles, up to 30 min. A run of 10 min or more starts
   the delays over.
-- Once the program has failed for 6 h, checked after each exit and after
-  each delay, the supervise child leaves a mark in a private temporary
-  directory opchain made and exits. Finding the mark, opchain starts
-  `op run` again at once, which reads the secrets again.
+- When the program will have failed for 6 h before its next delay ends, the
+  supervise child waits only until the 6 h mark, then leaves a mark file in
+  a private temporary directory opchain made and exits. Finding the mark,
+  opchain starts `op run` again at once, which reads the secrets again.
 - When `op run` ends without the mark, whatever its exit code, for example a
   refused or rate-limited read, opchain waits out the same delays before the
   next read.
 - SIGTERM, SIGINT and SIGHUP reach the program. Nothing restarts, and opchain
   exits with the program's code, or 128 plus the signal number when the
   signal arrives during a delay.
-- Each restart and each new read writes one `opchain --supervise:` line to
-  stderr: how the program or `op run` ended, how long it ran, and the next
-  delay. The lines carry no argument and no environment value.
+- Each exit of the program writes one `opchain --supervise:` line to stderr:
+  how it ended, with its exit code (127 when it could not start), how long
+  it ran, and the delay before it restarts or before the secrets are read
+  again. Each `op run` that ends without the mark writes one line the same
+  way. The lines carry no argument and no environment value.
 - `__supervise-child` is internal: opchain runs it before reading config or
   the Keychain, and it refuses a command line that does not have the shape
   above. The compiled binary always uses 1000 ms seconds, whatever
@@ -174,7 +180,8 @@ child passes them to each start of the program.
 - The compiled binary loads no `.env` or `bunfig.toml` from the working
   directory, so neither the supervise child nor a plain `op run` takes
   variables from a `.env` there. Run from source, opchain starts the child
-  with `bun --no-env-file`.
+  with `bun --no-env-file`. An env file named in Bun's own options still
+  loads, but cannot restore the token, which the child removes after.
 
 ## oprun
 

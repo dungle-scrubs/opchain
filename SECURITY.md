@@ -72,15 +72,21 @@ caller's environment can redirect `op` or supply a token. The program still
 starts without the service-account token unless `--pass-token` is given.
 
 With `--supervise`, `op run` starts opchain's supervise child in the
-program's place, through the same token-stripping `/usr/bin/env`. The child
-holds the injected values in its environment for as long as it runs and
-passes that environment to each start of the program, the same values the
-program would hold under a plain `op run`. It never prints an environment
-value or a program argument, and it runs before config and Keychain access,
-so it can resolve no token. Because Bun loads a `.env` from the working
-directory at start, which could put a stripped token back, the compiled
-binary is built without `.env` and `bunfig.toml` autoloading, and a run from
-source starts the child with `bun --no-env-file`.
+program's place. Unless `--pass-token` is given, the child removes
+`OP_SERVICE_ACCOUNT_TOKEN` from its own environment and sets
+`OP_BIOMETRIC_UNLOCK_ENABLED=false` before it starts the program, as
+`/usr/bin/env` does for a plain `op run`; with `--pass-token` the program
+keeps the token, as under a plain `op run`. The child removes the token
+after the Bun runtime has loaded any env file, whether a `.env` in the
+working directory or one named in Bun's own options, so no such file can put
+it back. The child holds the injected values in its environment for as long
+as it runs and passes that environment to each start of the program, the
+same values the program would hold under a plain `op run`. It never prints
+an environment value or a program argument, and it runs before config and
+Keychain access, so it can resolve no token. The compiled binary is also
+built without `.env` and `bunfig.toml` autoloading, and a run from source
+starts the child with `bun --no-env-file`, so a `.env` in the working
+directory adds nothing to the program's environment.
 
 ### `auto` mode is fail-closed
 

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 import {
   signalNumber,
@@ -9,8 +10,8 @@ import {
 import {
   formatDuration,
   INITIAL_SUPERVISE_STATE,
+  nextStart,
   recordExit,
-  shouldRefresh,
   superviseSecondMs,
   type SuperviseState,
 } from "./supervise.ts";
@@ -23,6 +24,7 @@ const PREFIX = "opchain --supervise:";
 type ChildArgs = {
   readonly secondMs: number;
   readonly refreshFile: string;
+  readonly passToken: boolean;
   readonly program: readonly [string, ...string[]];
 };
 
@@ -32,21 +34,31 @@ type ProgramExit = {
 };
 
 /**
- * Parses `--second-ms <n> --refresh-file <path> -- <program...>`, the only
- * shape opchain builds.
+ * Parses `--second-ms <n> --refresh-file <path> --token strip|pass --
+ * <program...>`, the only shape opchain builds.
  *
  * @param argv - Arguments after the internal command name.
  * @returns {ChildArgs | null} The parsed shape, or null when malformed.
  */
 function parseChildArgs(argv: readonly string[]): ChildArgs | null {
-  const [secondFlag, second, refreshFlag, refreshFile, separator, command] =
-    argv;
+  const [
+    secondFlag,
+    second,
+    refreshFlag,
+    refreshFile,
+    tokenFlag,
+    token,
+    separator,
+    command,
+  ] = argv;
   if (
     secondFlag !== "--second-ms" ||
     second === undefined ||
     refreshFlag !== "--refresh-file" ||
     refreshFile === undefined ||
     refreshFile === "" ||
+    tokenFlag !== "--token" ||
+    (token !== "strip" && token !== "pass") ||
     separator !== "--" ||
     command === undefined ||
     command === ""
@@ -56,8 +68,25 @@ function parseChildArgs(argv: readonly string[]): ChildArgs | null {
   return {
     secondMs: superviseSecondMs(second),
     refreshFile,
-    program: [command, ...argv.slice(6)],
+    passToken: token === "pass",
+    program: [command, ...argv.slice(8)],
   };
+}
+
+/**
+ * Unless the token is passed, drops it from this process's environment, which
+ * each start of the program inherits, and turns off the 1Password app
+ * integration, as `/usr/bin/env` does for a plain `op run`. This runs after
+ * the runtime has loaded any env file, so no such file can put the token
+ * back.
+ *
+ * @param passToken - Whether the program keeps the token.
+ */
+function prepareEnvironment(passToken: boolean): void {
+  if (!passToken) {
+    delete process.env.OP_SERVICE_ACCOUNT_TOKEN;
+    process.env.OP_BIOMETRIC_UNLOCK_ENABLED = "false";
+  }
 }
 
 /**
@@ -77,7 +106,7 @@ function runProgram(
       stops.forwardTo(undefined);
       resolve({
         exitCode: NOT_STARTED_EXIT_CODE,
-        description: `could not start (${code ?? "error"})`,
+        description: `could not start: ${code ?? "error"} (${NOT_STARTED_EXIT_CODE})`,
       });
     };
     let child: ReturnType<typeof spawn>;
@@ -95,35 +124,32 @@ function runProgram(
     });
     child.on("exit", (code, signal) => {
       stops.forwardTo(undefined);
-      resolve(
-        signal === null
-          ? { exitCode: code ?? 1, description: `exited with ${code ?? 1}` }
-          : {
-              exitCode: 128 + signalNumber(signal),
-              description: `was ended by ${signal} (${128 + signalNumber(signal)})`,
-            },
-      );
+      if (signal === null) {
+        resolve({
+          exitCode: code ?? 1,
+          description: `exited with ${code ?? 1}`,
+        });
+        return;
+      }
+      const exitCode = 128 + signalNumber(signal);
+      resolve({
+        exitCode,
+        description: `was ended by ${signal} (${exitCode})`,
+      });
     });
   });
 }
 
 /**
- * Leaves the refresh mark and says why.
+ * Leaves the refresh mark, creating its folder again if the system's temp
+ * cleanup removed it during a long run.
  *
  * @param refreshFile - Where opchain looks for the mark.
- * @param failingMs - How long the program has failed.
- * @param secondMs - Milliseconds in one policy second.
  * @returns {number} The exit code; opchain reads the mark, not the code.
  */
-function refresh(
-  refreshFile: string,
-  failingMs: number,
-  secondMs: number,
-): number {
+function refresh(refreshFile: string): number {
+  mkdirSync(dirname(refreshFile), { recursive: true, mode: 0o700 });
   writeFileSync(refreshFile, "", { mode: 0o600 });
-  process.stderr.write(
-    `${PREFIX} the program has failed for ${formatDuration(failingMs, secondMs)}; reading the secrets again now.\n`,
-  );
   return 0;
 }
 
@@ -148,7 +174,8 @@ export async function runSuperviseChild(
     );
     return 2;
   }
-  const { secondMs, refreshFile, program } = parsed;
+  const { secondMs, refreshFile, passToken, program } = parsed;
+  prepareEnvironment(passToken);
   const stops = watchStopSignals();
   try {
     let state: SuperviseState = INITIAL_SUPERVISE_STATE;
@@ -161,25 +188,25 @@ export async function runSuperviseChild(
       const endedMs = performance.now();
       const recorded = recordExit(state, startedMs, endedMs, secondMs);
       state = recorded.state;
-      const failingMs = (now: number): number =>
-        now - (state.failingSinceMs ?? now);
-      const ran = formatDuration(endedMs - startedMs, secondMs);
-      if (shouldRefresh(state, endedMs, secondMs)) {
-        process.stderr.write(
-          `${PREFIX} the program ${exit.description} after ${ran}.\n`,
-        );
-        return refresh(refreshFile, failingMs(endedMs), secondMs);
-      }
-      process.stderr.write(
-        `${PREFIX} the program ${exit.description} after ${ran}; restarting in ${formatDuration(recorded.delayMs, secondMs)}.\n`,
+      const next = nextStart(state, endedMs, recorded.delayMs, secondMs);
+      const wait = formatDuration(next.delayMs, secondMs);
+      const failing = formatDuration(
+        endedMs + next.delayMs - (state.failingSinceMs ?? endedMs),
+        secondMs,
       );
-      if (await stops.sleep(recorded.delayMs)) {
-        return 128 + signalNumber(stops.stopped() ?? "SIGTERM");
+      process.stderr.write(
+        `${PREFIX} the program ${exit.description} after ${formatDuration(endedMs - startedMs, secondMs)}; ${
+          next.refresh
+            ? `it will have failed for ${failing}, so reading the secrets again in ${wait}`
+            : `restarting in ${wait}`
+        }.\n`,
+      );
+      const stopSignal = await stops.sleep(next.delayMs);
+      if (stopSignal !== undefined) {
+        return 128 + signalNumber(stopSignal);
       }
-      // A delay can carry the failing stretch past the deadline.
-      const now = performance.now();
-      if (shouldRefresh(state, now, secondMs)) {
-        return refresh(refreshFile, failingMs(now), secondMs);
+      if (next.refresh) {
+        return refresh(refreshFile);
       }
     }
   } finally {

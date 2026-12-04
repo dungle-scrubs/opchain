@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { runCli } from "../helpers/run-cli.ts";
 import { writeAutoReadWriteConfig } from "../helpers/write-opchain-config.ts";
 
 const OP_FIXTURE = join(process.cwd(), "test/fixtures/bin/op");
@@ -216,7 +217,9 @@ describe("op run --supervise", () => {
     await waitUntil(() => run.calls().length >= 2, 60_000);
     const [first, second] = run.calls().map((call) => call.atMs);
     expect((second ?? 0) - (first ?? 0)).toBeGreaterThanOrEqual(21_600);
-    expect(run.stderr()).toContain("reading the secrets again now.");
+    expect(run.stderr()).toMatch(
+      /^opchain --supervise: the program exited with 1 after \d+s; it will have failed for 6h, so reading the secrets again in \d+m\.$/m,
+    );
     expect(run.stderr()).not.toContain("op run ended");
   }, 90_000);
 
@@ -236,18 +239,13 @@ describe("op run --supervise", () => {
   test("refuses an op command other than run, and a run with no program, before reading", () => {
     const dir = mkdtempSync(join(tmpdir(), "opchain-supervise-refuse-"));
     writeAutoReadWriteConfig(dir);
-    const env = {
-      ...process.env,
-      HOME: dir,
-      OPCHAIN_OP_PATH: OP_FIXTURE,
-      OPCHAIN_SECURITY_PATH: SECURITY_FIXTURE,
-      OPCHAIN_TEST_OP_CALLS_LOG: join(dir, "op-calls.log"),
-      OPCHAIN_TEST_SECURITY_TOKEN: "fake-token-123",
-    };
     const opchain = (args: readonly string[]) =>
-      spawnSync(process.execPath, ["run", ENTRY, "primary", ...args], {
-        encoding: "utf8",
-        env,
+      runCli(["primary", ...args], {
+        HOME: dir,
+        OPCHAIN_OP_PATH: OP_FIXTURE,
+        OPCHAIN_SECURITY_PATH: SECURITY_FIXTURE,
+        OPCHAIN_TEST_OP_CALLS_LOG: join(dir, "op-calls.log"),
+        OPCHAIN_TEST_SECURITY_TOKEN: "fake-token-123",
       });
 
     const notRun = opchain(["--supervise", "op", "vault", "list"]);

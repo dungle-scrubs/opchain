@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  formatDuration,
   INITIAL_SUPERVISE_STATE,
+  nextStart,
   recordExit,
-  shouldRefresh,
   SUPERVISE_CHILD_COMMAND,
   superviseArgs,
   superviseSecondMs,
@@ -50,24 +51,51 @@ describe("recordExit", () => {
   });
 });
 
-describe("shouldRefresh", () => {
-  test("is false while the program has not failed", () => {
-    expect(shouldRefresh(INITIAL_SUPERVISE_STATE, 7 * HOUR, SECOND)).toBe(
-      false,
-    );
+describe("nextStart", () => {
+  test("restarts after the backoff delay while the program has not failed long", () => {
+    const state = recordExit(INITIAL_SUPERVISE_STATE, 0, SECOND, SECOND).state;
+    expect(nextStart(state, SECOND, 30 * SECOND, SECOND)).toEqual({
+      delayMs: 30 * SECOND,
+      refresh: false,
+    });
   });
 
-  test("turns true after 6 h of failing", () => {
+  test("reads again at the 6 h mark itself when the delay would pass it", () => {
     const state = recordExit(INITIAL_SUPERVISE_STATE, 0, SECOND, SECOND).state;
-    expect(shouldRefresh(state, 6 * HOUR - SECOND, SECOND)).toBe(false);
-    expect(shouldRefresh(state, 6 * HOUR + SECOND, SECOND)).toBe(true);
+    const endedMs = 6 * HOUR - 10 * MINUTE;
+    expect(nextStart(state, endedMs, 30 * MINUTE, SECOND)).toEqual({
+      delayMs: 10 * MINUTE,
+      refresh: true,
+    });
+  });
+
+  test("reads again at once when the program ends past the 6 h mark", () => {
+    const state = recordExit(INITIAL_SUPERVISE_STATE, 0, SECOND, SECOND).state;
+    expect(nextStart(state, 7 * HOUR, 30 * MINUTE, SECOND)).toEqual({
+      delayMs: 0,
+      refresh: true,
+    });
+  });
+
+  test("never reads again for a program that has not failed", () => {
+    expect(
+      nextStart(INITIAL_SUPERVISE_STATE, 7 * HOUR, 30 * SECOND, SECOND),
+    ).toEqual({ delayMs: 30 * SECOND, refresh: false });
+  });
+});
+
+describe("formatDuration", () => {
+  test("says seconds under 2 min, minutes under 2 h, else hours", () => {
+    expect(formatDuration(30 * SECOND, SECOND)).toBe("30s");
+    expect(formatDuration(16 * MINUTE, SECOND)).toBe("16m");
+    expect(formatDuration(6 * HOUR, SECOND)).toBe("6h");
   });
 });
 
 describe("superviseArgs", () => {
   const self = ["/usr/local/bin/opchain"];
 
-  test("puts the loop between the token strip and the program", () => {
+  test("starts the loop in front of the program, which strips the token", () => {
     expect(
       superviseArgs(
         {
@@ -84,23 +112,21 @@ describe("superviseArgs", () => {
       "--env-file",
       "a.env.op",
       "--",
-      "/usr/bin/env",
-      "-u",
-      "OP_SERVICE_ACCOUNT_TOKEN",
-      "OP_BIOMETRIC_UNLOCK_ENABLED=false",
       "/usr/local/bin/opchain",
       SUPERVISE_CHILD_COMMAND,
       "--second-ms",
       "1000",
       "--refresh-file",
       "/tmp/mark/refresh",
+      "--token",
+      "strip",
       "--",
       "node",
       "app.js",
     ]);
   });
 
-  test("with --pass-token, starts the loop with no token strip and keeps a program's own --", () => {
+  test("with --pass-token, tells the loop to keep the token, and keeps a program's own --", () => {
     expect(
       superviseArgs(
         { opRun: ["run", "--"], program: ["prog", "--", "x"], passToken: true },
@@ -117,6 +143,8 @@ describe("superviseArgs", () => {
       "1000",
       "--refresh-file",
       "/tmp/mark/refresh",
+      "--token",
+      "pass",
       "--",
       "prog",
       "--",

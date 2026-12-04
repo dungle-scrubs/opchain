@@ -29,8 +29,8 @@ export type StopWatch = {
   readonly forwardTo: (
     forward: ((signal: NodeJS.Signals) => void) | undefined,
   ) => void;
-  /** Waits `ms`, ending early on a stop signal; true when stopped. */
-  readonly sleep: (ms: number) => Promise<boolean>;
+  /** Waits `ms`, ending early on a stop signal; the signal when stopped. */
+  readonly sleep: (ms: number) => Promise<NodeJS.Signals | undefined>;
   readonly dispose: () => void;
 };
 
@@ -61,16 +61,16 @@ export function watchStopSignals(): StopWatch {
     },
     sleep: (ms) =>
       stopSignal !== undefined
-        ? Promise.resolve(true)
-        : new Promise<boolean>((resolve) => {
+        ? Promise.resolve(stopSignal)
+        : new Promise<NodeJS.Signals | undefined>((resolve) => {
             const timer = setTimeout(() => {
               wake = undefined;
-              resolve(false);
+              resolve(undefined);
             }, ms);
             wake = () => {
               clearTimeout(timer);
               wake = undefined;
-              resolve(true);
+              resolve(stopSignal);
             };
           }),
     dispose: () => {

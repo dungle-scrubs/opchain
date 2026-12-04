@@ -23,9 +23,9 @@ oprun_install_path="$install_dir/oprun"
 # Override the identity name with OPCHAIN_CODESIGN_IDENTITY.
 codesign_identity="${OPCHAIN_CODESIGN_IDENTITY:-opchain-codesign}"
 
-mkdir -p "$out_dir"
-bun build "$root_dir/src/index.ts" --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --outfile "$opchain_out_file"
-bun build "$root_dir/src/oprun.ts" --compile --outfile "$oprun_out_file"
+# The package build script owns the compile flags and writes both binaries
+# to dist/.
+(cd "$root_dir" && bun run build)
 
 # Sign with the hardened runtime through scripts/sign-macos.sh before copying.
 # OPCHAIN_CODESIGN_IDENTITY may name a Developer ID Application identity.

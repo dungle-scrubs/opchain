@@ -2,13 +2,11 @@
  * `--supervise` keeps an `op run` program running on one read of its
  * secrets. `op run` injects the secrets once into a small opchain loop (the
  * supervise child), which restarts the program whenever it exits, with a
- * growing delay. Only after the program has failed for 6 h does the loop
- * end, leaving a refresh mark, so opchain reads the secrets again in case one
- * was rotated. Any other end of `op run`, such as a refused read, waits out
- * the same delays before the next read.
+ * growing delay. Once the program has failed for 6 h the loop ends, leaving a
+ * refresh mark, so opchain reads the secrets again in case one was rotated.
+ * Any other end of `op run`, such as a refused read, waits out the same
+ * delays before the next read.
  */
-
-import { TOKEN_STRIP_PREFIX } from "./run-env.ts";
 
 /** The internal command the supervise child runs as, inside `op run`. */
 export const SUPERVISE_CHILD_COMMAND = "__supervise-child";
@@ -71,23 +69,38 @@ export function recordExit(
   };
 }
 
+/** What the supervise child does after the program exits, and when. */
+export type NextStart = {
+  readonly delayMs: number;
+  /** True when the secrets are read again instead of restarting the program. */
+  readonly refresh: boolean;
+};
+
 /**
- * Whether the program has failed long enough that the secrets are read again.
+ * Decides what follows an exit: a restart after the backoff delay, or, when
+ * the program will have failed for 6 h before that delay ends, a refresh at
+ * the 6 h mark itself.
  *
- * @param state - Current state.
- * @param nowMs - Now, on the same clock as the state.
+ * @param state - State after this exit.
+ * @param endedMs - When the run ended, on the same clock as the state.
+ * @param delayMs - The backoff delay for this exit.
  * @param secondMs - Milliseconds in one policy second.
- * @returns {boolean} True once it has failed for REFRESH_AFTER_SECONDS.
+ * @returns {NextStart} The wait, and whether a refresh follows it.
  */
-export function shouldRefresh(
+export function nextStart(
   state: SuperviseState,
-  nowMs: number,
+  endedMs: number,
+  delayMs: number,
   secondMs: number,
-): boolean {
-  return (
-    state.failingSinceMs !== undefined &&
-    nowMs - state.failingSinceMs >= REFRESH_AFTER_SECONDS * secondMs
-  );
+): NextStart {
+  if (state.failingSinceMs === undefined) {
+    return { delayMs, refresh: false };
+  }
+  const untilRefreshMs =
+    state.failingSinceMs + REFRESH_AFTER_SECONDS * secondMs - endedMs;
+  return untilRefreshMs <= delayMs
+    ? { delayMs: Math.max(0, untilRefreshMs), refresh: true }
+    : { delayMs, refresh: false };
 }
 
 /** Whether this opchain is the compiled binary rather than a run from source. */
@@ -139,12 +152,14 @@ export function selfCommand(): readonly string[] {
 export type SupervisedRun = {
   /** `run` and its flags, up to and including `--`. */
   readonly opRun: readonly string[];
-  readonly program: readonly string[];
+  readonly program: readonly [string, ...string[]];
   readonly passToken: boolean;
 };
 
 /**
  * The `op` arguments that start the supervise child in front of the program.
+ * The child, not `/usr/bin/env`, drops the token: it does so after the
+ * runtime has loaded any env file, so no file can put the token back.
  *
  * @param run - The parsed `op run`.
  * @param self - The command that runs opchain.
@@ -160,26 +175,32 @@ export function superviseArgs(
 ): readonly string[] {
   return [
     ...run.opRun,
-    ...(run.passToken ? [] : TOKEN_STRIP_PREFIX),
     ...self,
     SUPERVISE_CHILD_COMMAND,
     "--second-ms",
     String(secondMs),
     "--refresh-file",
     refreshFile,
+    "--token",
+    run.passToken ? "pass" : "strip",
     "--",
     ...run.program,
   ];
 }
 
 /**
- * A duration as the log line says it: seconds under 2 min, else minutes.
+ * A duration as the log line says it: seconds under 2 min, minutes under
+ * 2 h, else hours.
  *
  * @param ms - Duration in milliseconds.
  * @param secondMs - Milliseconds in one policy second.
- * @returns {string} For example `30s` or `16m`.
+ * @returns {string} For example `30s`, `16m` or `6h`.
  */
 export function formatDuration(ms: number, secondMs: number): string {
   const seconds = Math.round(ms / secondMs);
-  return seconds < 120 ? `${seconds}s` : `${Math.round(seconds / 60)}m`;
+  if (seconds < 120) {
+    return `${seconds}s`;
+  }
+  const minutes = Math.round(seconds / 60);
+  return minutes < 120 ? `${minutes}m` : `${Math.round(minutes / 60)}h`;
 }

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -10,7 +10,7 @@ import {
   type RevealForm,
 } from "../op/reveal-guard.ts";
 
-import { planRunEnv } from "../op/run-env.ts";
+import { planRunEnv, stripTokenArgs } from "../op/run-env.ts";
 import { runValueRelay } from "../op/relay-run.ts";
 import {
   signalNumber,
@@ -171,6 +171,24 @@ function runOpChild(
 }
 
 /**
+ * Removes the supervise child's refresh mark.
+ *
+ * @param refreshFile - Where the child leaves it.
+ * @returns {boolean} True when the mark was there.
+ */
+function takeRefreshMark(refreshFile: string): boolean {
+  try {
+    unlinkSync(refreshFile);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return false;
+    }
+    throw error;
+  }
+}
+
+/**
  * Runs `op run` with the supervise child until a stop signal arrives. Each
  * run is one read of the secrets: the child keeps the program running, so
  * `op run` ends only when the child leaves its refresh mark after 6 h of
@@ -200,8 +218,7 @@ async function superviseOpRun(
       if (!result.ok || stops.stopped() !== undefined) {
         return result;
       }
-      if (existsSync(refreshFile)) {
-        rmSync(refreshFile, { force: true });
+      if (takeRefreshMark(refreshFile)) {
         state = INITIAL_SUPERVISE_STATE;
         continue;
       }
@@ -211,8 +228,8 @@ async function superviseOpRun(
       process.stderr.write(
         `opchain --supervise: op run ended with ${result.exitCode} after ${formatDuration(endedMs - startedMs, secondMs)}; reading again in ${formatDuration(recorded.delayMs, secondMs)}.\n`,
       );
-      if (await stops.sleep(recorded.delayMs)) {
-        const stopSignal = stops.stopped() ?? "SIGTERM";
+      const stopSignal = await stops.sleep(recorded.delayMs);
+      if (stopSignal !== undefined) {
         return { ...result, exitCode: 128 + signalNumber(stopSignal) };
       }
     }
@@ -347,26 +364,21 @@ export async function runIdentityOp(
     );
   }
   const runArgs =
-    !options.passToken && runPlan.kind === "strip" ? runPlan.args : opArgs;
+    !options.passToken && runPlan.kind === "run"
+      ? stripTokenArgs(runPlan)
+      : opArgs;
   let supervisedArgs: ((refreshFile: string) => readonly string[]) | undefined;
   let secondMs = 0;
   if (options.supervise) {
     if (runPlan.kind === "not-run") {
       return commandFailure("--supervise applies only to op run.\n");
     }
-    const separatorIndex = opArgs.indexOf("--");
-    const program =
-      separatorIndex === -1 ? [] : opArgs.slice(separatorIndex + 1);
-    if (program.length === 0 || program[0] === "") {
+    if (runPlan.kind !== "run" || runPlan.program[0] === "") {
       return commandFailure(
         "--supervise needs the program after `--`: opchain <identity> --supervise op run [flags] -- <program>.\n",
       );
     }
-    const run = {
-      opRun: opArgs.slice(0, separatorIndex + 1),
-      program,
-      passToken: options.passToken,
-    };
+    const run = { ...runPlan, passToken: options.passToken };
     secondMs = superviseSecondMs(requestedSecondMs());
     const self = selfCommand();
     supervisedArgs = (refreshFile) =>
