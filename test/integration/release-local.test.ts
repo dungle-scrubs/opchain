@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { strict as assert } from "node:assert";
 import type { SpawnSyncReturns } from "node:child_process";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -15,6 +15,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+
+// Each test runs the whole release script against stand-in tools, so its
+// time scales with machine load; 5 s was exceeded under load (#62).
+setDefaultTimeout(30_000);
 
 const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
 const realShasum = execFileSync("which", ["shasum"], {
