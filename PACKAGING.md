@@ -226,7 +226,10 @@ SIGNING_KEYCHAIN_PASSWORD_REF=op://Infra/opchain-release-signing/keychain-passwo
 Only the reference travels through the environment. After the build, the
 script writes a small Swift helper beside the signing helpers and runs
 `opchain primary --read --value-fd 3 op read <reference>` with descriptor 3
-piped into the helper's stdin. The helper drops `op read`'s trailing newline,
+on a FIFO in its private helpers folder that feeds the helper's stdin. Each
+side runs in its own process group, which the script kills after the relay
+exits and on any stop, as SECURITY.md requires of a relay caller. The helper
+drops `op read`'s trailing newline,
 refuses an empty value, and unlocks the signing keychain with
 `SecKeychainUnlock`, which fails rather than opening a dialog when the
 password is wrong. Both commands must succeed before anything is signed. The

@@ -303,6 +303,15 @@ elif [[ "$1" == publish ]]; then touch "$FAKE_NPM_PUBLISHED"; fi`,
     opchain: `set +x
 printf 'opchain %s\\n' "$*" >> "$FAKE_LOG"
 [[ "\${FAKE_RELAY_FAIL:-}" != 1 ]] || exit 1
+if [[ -n "\${FAKE_RELAY_DESCENDANT:-}" ]]; then
+  # A descendant that keeps the FIFO's write end open after opchain exits.
+  sleep 30 >&3 &
+  printf '%s\\n' "$!" > "$FAKE_RELAY_DESCENDANT"
+fi
+if [[ -n "\${FAKE_RELAY_HANG:-}" ]]; then
+  printf '%s\\n' "$$" > "$FAKE_RELAY_HANG"
+  exec sleep 30
+fi
 printf 'fixture-keychain-password\\n' >&3`,
     rmdir: `[[ "\${FAKE_RMDIR_FAIL:-}" != 1 ]] || exit 1
 exec /bin/rmdir "$@"`,
@@ -493,6 +502,52 @@ for (const [name, override] of [
     );
   });
 }
+
+test("kills the relay's process group, so a descendant holding the pipe cannot stall the unlock", () => {
+  const f = fixture();
+  const pidFile = join(f.root, "descendant.pid");
+  const started = Date.now();
+  const r = f.run(undefined, {
+    FAKE_RELAY_DESCENDANT: pidFile,
+    SIGNING_KEYCHAIN_PASSWORD_REF: PASSWORD_REF,
+  });
+  expect(r.status, r.stderr).toBe(0);
+  expect(Date.now() - started).toBeLessThan(20_000);
+  const pid = Number(readFileSync(pidFile, "utf8").trim());
+  expect(() => process.kill(pid, 0)).toThrow();
+  expect(readFileSync(join(f.root, "calls.unlock-stdin"), "utf8")).toBe(
+    "fixture-keychain-password\n",
+  );
+});
+
+test("a stop while the password is being read kills the relay's group and relocks", () => {
+  const f = fixture();
+  const descendantFile = join(f.root, "descendant.pid");
+  const relayFile = join(f.root, "relay.pid");
+  const result = spawnSync(
+    "bash",
+    [join(f.repo, "scripts/release-local.sh"), "v1.2.3"],
+    {
+      encoding: "utf8",
+      env: {
+        ...f.env,
+        FAKE_RELAY_DESCENDANT: descendantFile,
+        FAKE_RELAY_HANG: relayFile,
+        SIGNING_KEYCHAIN_PASSWORD_REF: PASSWORD_REF,
+      },
+      killSignal: "SIGTERM",
+      timeout: 8_000,
+    },
+  );
+  expect(result.status).toBe(143);
+  for (const file of [descendantFile, relayFile]) {
+    const pid = Number(readFileSync(file, "utf8").trim());
+    expect(() => process.kill(pid, 0)).toThrow();
+  }
+  const calls = readFileSync(join(f.root, "calls"), "utf8");
+  expect(calls).toContain("security lock-keychain");
+  expect(calls).not.toContain("--sign ");
+});
 
 test("refuses a password reference that is not op:// before releasing", () => {
   const f = fixture();

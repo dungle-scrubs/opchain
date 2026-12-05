@@ -20,7 +20,7 @@ fi
 tag="$1"
 [[ "${GITHUB_ACTIONS:-}" != true ]] || fail 'run this command directly on the Mini, outside Actions'
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || fail 'an Apple silicon Mac is required'
-for tool in git bun gh jq security xcrun tar shasum; do
+for tool in git bun gh jq security xcrun tar shasum perl mkfifo; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is required"
 done
 if [[ -n "${SIGNING_KEYCHAIN_PASSWORD_REF-}" ]]; then
@@ -38,9 +38,16 @@ work=''
 helpers=''
 hashes=''
 unlocked=0
+relay_pid=''
+helper_pid=''
 cleanup() {
   local status=$?
   trap - EXIT
+  # A stop while the password is being read: end both process groups first.
+  # Before setpgrp has run, the group does not exist yet: kill the process itself.
+  for pid in "$relay_pid" "$helper_pid"; do
+    [[ -z "$pid" ]] || kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+  done
   if [[ "$unlocked" == 1 ]] && ! security lock-keychain "$keychain"; then
     printf 'error: could not relock the signing keychain\n' >&2
     status=1
@@ -118,9 +125,29 @@ let status = password.withUnsafeBufferPointer {
 }
 guard status == errSecSuccess else { fail("could not unlock the signing keychain (\(status))") }
 SWIFT
-  # fd 3 is the pipe; opchain's stdout is discarded. pipefail requires both to succeed.
-  opchain primary --read --value-fd 3 op read "$SIGNING_KEYCHAIN_PASSWORD_REF" 3>&1 >/dev/null |
-    xcrun swift -suppress-warnings "$helpers/unlock-keychain.swift" "$keychain"
+  # A FIFO in the private helpers folder carries the value; it holds no data at rest.
+  mkfifo -m 600 "$helpers/keychain-password"
+  # Each side runs in its own process group (SECURITY.md: the relay's process
+  # lifecycle is the caller's), so cleanup can kill everything either started.
+  perl -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec { $ARGV[0] } @ARGV or die "exec: $!"' \
+    xcrun swift -suppress-warnings "$helpers/unlock-keychain.swift" "$keychain" \
+    < "$helpers/keychain-password" &
+  helper_pid=$!
+  perl -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec { $ARGV[0] } @ARGV or die "exec: $!"' \
+    opchain primary --read --value-fd 3 op read "$SIGNING_KEYCHAIN_PASSWORD_REF" \
+    3> "$helpers/keychain-password" >/dev/null &
+  relay_pid=$!
+  relay_status=0
+  wait "$relay_pid" || relay_status=$?
+  # Kill the relay's group after it exits and before waiting for the FIFO's EOF:
+  # a descendant holding the write end would otherwise keep the helper waiting.
+  kill -KILL -- "-$relay_pid" 2>/dev/null || true
+  relay_pid=''
+  helper_status=0
+  wait "$helper_pid" || helper_status=$?
+  helper_pid=''
+  [[ "$relay_status" == 0 ]] || fail "could not read the signing-keychain password (opchain exited $relay_status)"
+  [[ "$helper_status" == 0 ]] || fail 'could not unlock the signing keychain'
 else
   # The CLI prompts for the password instead of putting it in argv or the environment.
   security unlock-keychain "$keychain"
