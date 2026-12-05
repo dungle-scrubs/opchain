@@ -9,6 +9,7 @@ const OP_BOOLEAN_FLAGS = new Set([
   "--allow-env-token",
   "--allow-reveal",
   "--pass-token",
+  "--supervise",
 ]);
 const OP_VALUE_FLAGS = new Set(["--profile", "--value-fd"]);
 
@@ -31,6 +32,8 @@ export type CliOptions = {
   readonly allowEnvToken: boolean;
   readonly allowReveal: boolean;
   readonly passToken: boolean;
+  /** Keep the op run program running on one read (`--supervise`). */
+  readonly supervise: boolean;
   readonly commandArgs: readonly string[];
   readonly debug: boolean;
   readonly debugFormat: DebugFormat;
@@ -51,6 +54,7 @@ type ParsedIdentityOpCommand = {
   readonly allowEnvToken: boolean;
   readonly allowReveal: boolean;
   readonly passToken: boolean;
+  readonly supervise: boolean;
   readonly commandArgs: readonly string[];
   readonly explicitProfile: string | undefined;
   readonly parseError?: string;
@@ -109,6 +113,7 @@ function buildIdentityOpCandidate(
       allowEnvToken: false,
       allowReveal: false,
       passToken: false,
+      supervise: false,
       commandArgs: [identity, "op", ...opArgs],
       explicitProfile: undefined,
       parseError: valueFdIntent ? undefined : parsedFlags.error.message,
@@ -132,6 +137,7 @@ function buildIdentityOpCandidate(
       allowEnvToken: parsedFlags.booleanFlags.has("--allow-env-token"),
       allowReveal: parsedFlags.booleanFlags.has("--allow-reveal"),
       passToken: parsedFlags.booleanFlags.has("--pass-token"),
+      supervise: parsedFlags.booleanFlags.has("--supervise"),
       commandArgs: [identity, "op", ...opArgs],
       explicitProfile: parsedFlags.valueFlags.get("--profile"),
       // The relay owns this refusal: forbidden flag combinations on a
@@ -154,6 +160,7 @@ function buildIdentityOpCandidate(
     allowEnvToken: parsedFlags.booleanFlags.has("--allow-env-token"),
     allowReveal: parsedFlags.booleanFlags.has("--allow-reveal"),
     passToken: parsedFlags.booleanFlags.has("--pass-token"),
+    supervise: parsedFlags.booleanFlags.has("--supervise"),
     commandArgs: [identity, "op", ...opArgs],
     explicitProfile: parsedFlags.valueFlags.get("--profile"),
     valueFd: parsedFlags.valueFlags.get("--value-fd"),
@@ -308,6 +315,7 @@ function synthesizeRelayIntent(
     allowEnvToken: false,
     allowReveal: false,
     passToken: false,
+    supervise: false,
     commandArgs: [identity, "op", ...argv.slice(opBoundary + 1)],
     explicitProfile: undefined,
     relayParseRefused: true,
@@ -353,6 +361,7 @@ export function parseCliOptions(argv: readonly string[]): CliOptions {
       allowEnvToken: false,
       allowReveal: false,
       passToken: false,
+      supervise: false,
       commandArgs: [],
       debug: false,
       debugFormat: "text",
@@ -405,6 +414,7 @@ function assembleCliOptions(
     allowEnvToken: candidate?.allowEnvToken ?? false,
     allowReveal: candidate?.allowReveal ?? false,
     passToken: candidate?.passToken ?? false,
+    supervise: candidate?.supervise ?? false,
     commandArgs: candidate?.commandArgs ?? commandTokens,
     debug: parsedRootFlags.booleanFlags.has("--debug"),
     debugFormat: normalizeDebugFormat(

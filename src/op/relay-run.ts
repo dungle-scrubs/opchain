@@ -506,6 +506,7 @@ export async function runValueRelay(
     hasRead: options.accessOverride === "read",
     opArgs,
     passToken: options.passToken,
+    supervise: options.supervise,
   });
   if ("check" in command) {
     return finish({ check: command.check, kind: "refused" }, 0);

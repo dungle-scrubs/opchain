@@ -71,6 +71,29 @@ the caller's environment minus every variable whose name starts with `OP_` or
 caller's environment can redirect `op` or supply a token. The program still
 starts without the service-account token unless `--pass-token` is given.
 
+With `--supervise`, `op run` starts opchain's supervise child in the
+program's place. Unless `--pass-token` is given, the child removes
+`OP_SERVICE_ACCOUNT_TOKEN` from its own environment and sets
+`OP_BIOMETRIC_UNLOCK_ENABLED=false` before it starts the program, as
+`/usr/bin/env` does for a plain `op run`; with `--pass-token` the program
+keeps the token, as under a plain `op run`. The child removes the token
+after the Bun runtime has loaded any env file, whether a `.env` in the
+working directory or one named in Bun's own options, so no such file can put
+it back. The child holds the injected values in its environment for as long
+as it runs and passes that environment to each start of the program, the
+same values the program would hold under a plain `op run`. It never prints
+an environment value or a program argument, and it runs before config and
+Keychain access, so it can resolve no token. The compiled binary is also
+built without `.env` and `bunfig.toml` autoloading, so the released opchain
+adds nothing from a `.env` in the working directory to the program's
+environment. Run from source, `bun run` loads that `.env` into opchain's own
+environment, which `op run` passes on minus `OP_` and `OPCHAIN_` variables,
+as for any variable the caller sets; the supervise child itself is started
+with `bun --no-env-file`, though it still loads `bunfig.toml`. A preload
+that file names runs in the child while the token is still in its
+environment, before the child removes it. Run opchain from source only in a
+working directory you trust.
+
 ### `auto` mode is fail-closed
 
 `auto` is not a write detector.
@@ -113,8 +136,8 @@ alternative and never echoes an argument value.
 `opchain <identity> --read --value-fd <n> op read <reference>` is the one
 unattended route that moves a secret value off stdout: opchain writes the
 value to inherited descriptor `n` and prints nothing itself. It requires
-`--read` on the same command line, and `--allow-reveal` or `--pass-token`
-alongside `--value-fd` is refused: the relay is the unattended route and
+`--read` on the same command line, and `--allow-reveal`, `--pass-token` or
+`--supervise` alongside `--value-fd` is refused: the relay is the unattended route and
 takes precedence over the interactive override.
 
 Relay mode validates the command line independently of the guard above,
@@ -189,11 +212,13 @@ Known limits of this guard, all within the same-user threat model below:
   prints; opchain cannot detect transformations
 - a child of `op run --pass-token` that calls `op` itself, and bare `op` invoked
   without opchain, bypass the guard entirely
-- `op run` starts its program through `/usr/bin/env -u OP_SERVICE_ACCOUNT_TOKEN
-  OP_BIOMETRIC_UNLOCK_ENABLED=false` unless `--pass-token` is given, so the
-  program does not inherit the service-account token, and an `op` call inside
-  it fails instead of raising the 1Password app's CLI-access prompt; the
-  program still receives the secret values from its env file
+- a plain `op run` starts its program through `/usr/bin/env -u
+  OP_SERVICE_ACCOUNT_TOKEN OP_BIOMETRIC_UNLOCK_ENABLED=false`, and with
+  `--supervise` the supervise child removes the token and sets that variable
+  in its own environment, unless `--pass-token` is given, so the program does
+  not inherit the service-account token, and an `op` call inside it fails
+  instead of raising the 1Password app's CLI-access prompt; the program still
+  receives the secret values from its env file
 - an out-file path that is a symlink to a device is not detected; only
   lexical `/dev/` prefixes are checked
 - command aliases are matched from a fixed list (`items`, `documents`, `sa`,

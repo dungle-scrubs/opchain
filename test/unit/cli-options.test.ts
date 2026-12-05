@@ -11,6 +11,7 @@ describe("parseCliOptions", () => {
       allowEnvToken: false,
       allowReveal: false,
       passToken: false,
+      supervise: false,
       commandArgs: [],
       debug: false,
       debugFormat: "text",
@@ -33,6 +34,7 @@ describe("parseCliOptions", () => {
       allowEnvToken: false,
       allowReveal: false,
       passToken: false,
+      supervise: false,
       commandArgs: ["identity", "list"],
       debug: true,
       debugFormat: "json",
@@ -71,6 +73,21 @@ describe("parseCliOptions", () => {
     expect(result.commandArgs).toEqual(["human", "op", "run", "--", "true"]);
   });
 
+  test("parses --supervise between identity and op as an op-execution flag", () => {
+    const result = parseCliOptions([
+      "human",
+      "--read",
+      "--supervise",
+      "op",
+      "run",
+      "--",
+      "true",
+    ]);
+    expect(result.supervise).toBe(true);
+    expect(result.accessOverride).toBe("read");
+    expect(result.commandArgs).toEqual(["human", "op", "run", "--", "true"]);
+  });
+
   test("parses --allow-reveal before the identity as an op-execution flag", () => {
     const result = parseCliOptions([
       "--allow-reveal",
@@ -85,6 +102,7 @@ describe("parseCliOptions", () => {
       allowEnvToken: false,
       allowReveal: true,
       passToken: false,
+      supervise: false,
       commandArgs: ["human", "op", "vault", "list"],
       debug: false,
       debugFormat: "text",
@@ -109,6 +127,7 @@ describe("parseCliOptions", () => {
       allowEnvToken: false,
       allowReveal: true,
       passToken: false,
+      supervise: false,
       commandArgs: ["human", "op", "vault", "list"],
       debug: true,
       debugFormat: "text",
@@ -134,6 +153,7 @@ describe("parseCliOptions", () => {
       allowEnvToken: true,
       allowReveal: false,
       passToken: false,
+      supervise: false,
       commandArgs: ["human", "op", "vault", "list"],
       debug: false,
       debugFormat: "text",
@@ -159,6 +179,7 @@ describe("parseCliOptions", () => {
       allowEnvToken: true,
       allowReveal: false,
       passToken: false,
+      supervise: false,
       commandArgs: ["human", "op", "vault", "list"],
       debug: false,
       debugFormat: "text",
@@ -181,6 +202,7 @@ describe("parseCliOptions", () => {
       allowEnvToken: false,
       allowReveal: false,
       passToken: false,
+      supervise: false,
       commandArgs: ["human", "op", "read", "--debug", "secret"],
       debug: false,
       debugFormat: "text",
@@ -197,6 +219,7 @@ describe("parseCliOptions", () => {
       allowEnvToken: false,
       allowReveal: false,
       passToken: false,
+      supervise: false,
       commandArgs: ["human", "op", "item", "get", "--help"],
       debug: false,
       debugFormat: "text",
@@ -220,6 +243,7 @@ describe("parseCliOptions", () => {
       allowEnvToken: false,
       allowReveal: false,
       passToken: false,
+      supervise: false,
       commandArgs: ["human", "op", "read", "--debug-format", "json", "secret"],
       debug: false,
       debugFormat: "text",
@@ -236,6 +260,7 @@ describe("parseCliOptions", () => {
       allowEnvToken: false,
       allowReveal: false,
       passToken: false,
+      supervise: false,
       commandArgs: ["token", "set", "--profile", "writer"],
       debug: false,
       debugFormat: "text",
@@ -259,6 +284,7 @@ describe("parseCliOptions", () => {
       allowEnvToken: false,
       allowReveal: false,
       passToken: false,
+      supervise: false,
       commandArgs: ["human", "unexpected", "--write", "op", "vault", "list"],
       debug: false,
       debugFormat: "text",
@@ -289,6 +315,7 @@ describe("parseCliOptions", () => {
       allowEnvToken: false,
       allowReveal: false,
       passToken: false,
+      supervise: false,
       commandArgs: ["human", "op", "vault", "list"],
       debug: false,
       debugFormat: "text",
@@ -319,6 +346,7 @@ describe("parseCliOptions", () => {
       allowEnvToken: false,
       allowReveal: false,
       passToken: false,
+      supervise: false,
       commandArgs: ["human", "op", "vault", "list"],
       debug: false,
       debugFormat: "text",

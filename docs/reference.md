@@ -36,6 +36,7 @@ These flags apply only to `op` commands and must appear before the `op` token. O
 | `--allow-env-token` | Let `OPCHAIN_TOKEN_OVERRIDE` supply the token for this invocation. |
 | `--allow-reveal` | Run an `op` command that prints secret values. Interactive terminal only. |
 | `--pass-token` | Let an `op run` program see the service-account token. |
+| `--supervise` | Keep an `op run` program running on one read: restart it on every exit with growing delays, and read again after 6 h of failing, or, with the same delays, after a read fails. `op run` only, with the program after `--`. See [Supervised op run](#supervised-op-run). |
 | `--value-fd <fd>` | Relay `op read`'s value to inherited descriptor `<fd>` instead of stdout. Requires `--read`; the relay grammar and descriptor checks apply. |
 
 ## Profile resolution
@@ -97,7 +98,7 @@ resolution, config load, or child spawn. The op argv must be exactly `read`
 plus one `op://` reference: every out-file spelling, global flag, `--`
 separator, unknown dash token, extra or missing reference, second command
 word, and non-read path are refused as `opchain: relay: grammar`. `--value-fd`
-with `--allow-reveal` or `--pass-token` is also refused as `grammar`.
+with `--allow-reveal`, `--pass-token` or `--supervise` is also refused as `grammar`.
 
 One overall deadline - the `OPCHAIN_OP_TIMEOUT_MS` value - covers token
 resolution, the `op` child, and the descriptor write. Acceptance is a child
@@ -108,7 +109,7 @@ and print exactly one stable identifier on stderr:
 
 | Identifier | Meaning |
 | --- | --- |
-| `opchain: relay: grammar` | Out-of-grammar op argv, out-file spelling, `--allow-reveal` or `--pass-token` mix, non-read path |
+| `opchain: relay: grammar` | Out-of-grammar op argv, out-file spelling, `--allow-reveal`, `--pass-token` or `--supervise` mix, non-read path |
 | `opchain: relay: descriptor-not-open` | The fd number does not parse or the descriptor is not open |
 | `opchain: relay: descriptor-standard` | The fd is 0, 1, or 2 |
 | `opchain: relay: descriptor-not-pipe` | The fd is not a pipe or socket (TTY, regular file, directory, device) |
@@ -138,9 +139,69 @@ By default, the service-account token authenticates `op`, while the program
 receives only the item values it needs:
 
 - The service-account token is injected as `OP_SERVICE_ACCOUNT_TOKEN` into the delegated `op` process. Provider children receive a sanitized environment without ambient token values.
-- The delegated `op run` receives the caller's environment minus `OP_` and `OPCHAIN_` variables, except the fixture controls `OPCHAIN_TEST_OP_*`. This prevents ambient 1Password settings from changing its authentication. Its program starts through `/usr/bin/env -u OP_SERVICE_ACCOUNT_TOKEN OP_BIOMETRIC_UNLOCK_ENABLED=false`, unless `--pass-token` is given. The program receives resolved values from its env file but does not inherit the service token by default. `--pass-token` removes this protection for programs that call `op` themselves.
+- The delegated `op run` receives the caller's environment minus `OP_` and `OPCHAIN_` variables, except the fixture controls `OPCHAIN_TEST_OP_*`. This prevents ambient 1Password settings from changing its authentication. Its program starts through `/usr/bin/env -u OP_SERVICE_ACCOUNT_TOKEN OP_BIOMETRIC_UNLOCK_ENABLED=false`, unless `--pass-token` is given; with `--supervise`, the supervise child instead removes `OP_SERVICE_ACCOUNT_TOKEN` from its own environment and sets `OP_BIOMETRIC_UNLOCK_ENABLED=false` (see [Supervised op run](#supervised-op-run)). The program receives resolved values from its env file but does not inherit the service token by default. `--pass-token` removes this protection for programs that call `op` themselves.
 
 An ambient `OP_SERVICE_ACCOUNT_TOKEN` in the parent environment is stripped from every `op` child and replaced with the Keychain-resolved token. Ambient env tokens participate in resolution only when `--allow-env-token` is passed and `OPCHAIN_TOKEN_OVERRIDE` is set.
+
+## Supervised op run
+
+`opchain <identity> --read --supervise op run [flags] -- <program>` (or
+`--write`) runs `op run`
+with opchain's own loop, the supervise child, in front of the program:
+`op run ... -- opchain --supervise-child --second-ms 1000 --refresh-file <mark> --token strip -- <program>`.
+`op run` injects the env file's values into the supervise child once, and the
+child passes them to each start of the program. Unless `--pass-token` is
+given (`--token pass`), the child first removes `OP_SERVICE_ACCOUNT_TOKEN`
+from its own environment and sets `OP_BIOMETRIC_UNLOCK_ENABLED=false`, as
+`/usr/bin/env` does for a plain `op run`. It does so after Bun has loaded
+any env file, so no such file can put the token back.
+
+- The program restarts after every exit, exit 0 included. The first delay is
+  30 s; each later one doubles, up to 30 min. A run of 10 min or more starts
+  the delays over. Delays, run times and the 6 h below are measured on the
+  monotonic clock, so time the machine spends asleep may not count.
+- When the program will have failed for 6 h before its next delay ends, the
+  supervise child waits only until the 6 h mark, then leaves a mark file in
+  a private temporary directory opchain made and exits. A child that wakes
+  from a delay past the 6 h mark, for example after being suspended, does
+  the same without starting the program again. The child checks the 6 h
+  mark only between runs: a run under way at the mark goes on until the
+  program exits. Finding the mark, opchain starts `op run` again at once,
+  which reads the secrets again.
+- When `op run` ends without the mark, whatever its exit code and however
+  long it ran, for example a refused or rate-limited read, opchain waits out
+  the same delays before the next read, doubling up to 30 min.
+- Each read after the first gets the account's token again, so a token
+  replaced in the Keychain reaches the next read. A token that cannot be got
+  counts as a failed read and waits out the same delays.
+- An executable file with no `#!` line runs through `/bin/sh`, as a plain
+  `op run` starts it.
+- SIGTERM, SIGINT and SIGHUP reach the program. Nothing restarts, and opchain
+  exits with the program's code, or 128 plus the signal number when the
+  signal arrives during a delay. opchain sends the signal to `op`, which
+  passes it on from 1Password CLI 2.34.0; use that version or later, since
+  an older `op` ends without passing it on and leaves the supervise child
+  running.
+- Each exit of the program writes one `opchain --supervise:` line to stderr:
+  how it ended, with its exit code (127 when it could not start), how long
+  it ran, and the plan made at that exit: the delay before it restarts, or
+  before the secrets are read again. A child that wakes past the 6 h mark
+  reads again in place of the planned restart and writes one more line saying so. Each
+  `op run` that ends without the mark writes one line the same way, as does
+  a read whose token cannot be got. An exit after a stop signal writes none: opchain ends with it. The
+  lines carry no argument and no environment value.
+- `--supervise-child` is internal (it starts with `-`, so no identity name
+  can collide with it): opchain runs it before reading config or
+  the Keychain, and it refuses a command line that does not have the shape
+  above. The compiled binary always uses 1000 ms seconds, whatever
+  `--second-ms` says.
+- The compiled binary loads no `.env` or `bunfig.toml` from the working
+  directory, so neither the supervise child nor a plain `op run` takes
+  variables from a `.env` there. Run from source, `bun run` loads that
+  `.env` into opchain itself, which passes it on like any caller variable;
+  the child is started with `bun --no-env-file` but still loads
+  `bunfig.toml`. An env file named in Bun's own options still loads, but
+  cannot restore the token, which the child removes after.
 
 ## oprun
 
@@ -189,6 +250,7 @@ then selects that profile explicitly.
 | `OPCHAIN_OP_PATH` | `op` | `op` executable path override. |
 | `OPCHAIN_SECURITY_PATH` | `/usr/bin/security` | `security` executable path override. |
 | `OPCHAIN_LEGACY_CONFIG_PATH`, `OPCHAIN_LEGACY_EXPIRES_PATH` | v1 paths | Legacy input paths for `migrate-v1`. |
+| `OPCHAIN_TEST_SUPERVISE_SECOND_MS` | `1000` | Milliseconds in one second of the `--supervise` delays, 1 to 1000. For the test suite: only a run from source reads it; the compiled binary ignores it. |
 
 The path overrides exist for the test suite and for pointing opchain at instrumented binaries.
 
@@ -198,6 +260,7 @@ The path overrides exist for the test suite and for pointing opchain at instrume
 - An `op` process ended by a signal exits 128 plus the signal number.
 - opchain's own refusals and errors exit 1. This includes reveal refusals, unknown identities or profiles, config errors, and the `op` timeout. In `--value-fd` relay mode every failure exits 1 with one `opchain: relay: ...` identifier on stderr; the child's own exit code is not propagated.
 - `op run` needs `--` before the program. Without it, opchain exits 1 and explains how to pass it, unless `--pass-token` is given.
+- `--supervise` on an `op` command other than `run`, or without a program after `--`, exits 1.
 
 While `op` runs, opchain forwards SIGTERM, SIGINT, and SIGHUP to the `op` process and waits for it to end, so Ctrl+C stops the delegated command instead of orphaning it.
 

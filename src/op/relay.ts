@@ -80,6 +80,7 @@ export type RelayGrammarInput = {
   readonly hasRead: boolean;
   readonly opArgs: readonly string[];
   readonly passToken: boolean;
+  readonly supervise: boolean;
 };
 
 /**
@@ -115,7 +116,7 @@ const CLASSIFIER_RULES: readonly {
  * the reveal guard: exactly two tokens, `read` plus one `op://`
  * reference, with no dash token of any kind - every out-file spelling,
  * every global flag, any `--` separator, and any unknown dash token are
- * refused. `--allow-reveal` and `--pass-token` are forbidden
+ * refused. `--allow-reveal`, `--pass-token` and `--supervise` are forbidden
  * combinations on the unattended relay route, and a missing `--read`
  * flag leaves the non-read path.
  *
@@ -125,7 +126,12 @@ const CLASSIFIER_RULES: readonly {
 export function validateRelayCommand(
   input: RelayGrammarInput,
 ): RelayCommand | RelayGrammarRefusal {
-  if (input.allowReveal || input.passToken || !input.hasRead) {
+  if (
+    input.allowReveal ||
+    input.passToken ||
+    input.supervise ||
+    !input.hasRead
+  ) {
     return { check: "grammar" };
   }
 

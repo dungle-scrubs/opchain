@@ -44,8 +44,10 @@ Core runtime behavior changes must follow strict TDD:
 2. Implement the minimal fix.
 3. Commit.
 
-Fixture-backed integration tests live under `test/fixtures/bin/`.
-Unit tests live alongside their covered modules.
+Integration tests live under `test/integration/`; the fake executables they
+run live under `test/fixtures/bin/`.
+Unit tests live under `test/unit/`, one file per covered module, where
+`bun run test:unit` finds them.
 
 ## Commit conventions
 

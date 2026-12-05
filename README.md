@@ -93,6 +93,27 @@ The full form is `opchain primary --read --pass-token op run --env-file .env.op 
 Without this opt-in, the program does not inherit the token and its 1Password
 biometric integration is disabled.
 
+### Keep a long-running program up on one read
+
+A service that launchd or another manager restarts on every exit reads its
+secrets from 1Password each time, and a program that keeps crashing can use up
+the account's request limit. `--supervise` reads them once and restarts the
+program itself:
+
+```bash
+opchain primary --read --supervise op run --env-file app.env.op -- ./server
+```
+
+opchain starts the program again whenever it exits, 30 s after the first exit
+and twice as long after each one up to 30 min. A run of 10 min or more starts
+the delays over. After 6 h of failing it reads the secrets again, in case one
+was rotated, and each read gets the service-account token from the Keychain
+again. A read that fails waits out the same delays. SIGTERM, SIGINT or
+SIGHUP stops the program and opchain (1Password CLI 2.34.0 or later). opchain exits with the program's code,
+or with 128 plus the signal number when the signal arrives during a delay.
+Each exit of the program, other than one a stop signal caused, writes one
+line to stderr.
+
 ### Run one `op` command
 
 ```bash
@@ -157,7 +178,8 @@ opchain identity list
 opchain token set --identity <name> --profile <name> [--stdin]
 opchain token remove --identity <name> --profile <name> [--yes]
 opchain <identity> [--read|--write|--profile <name>] [--allow-env-token]
-         [--allow-reveal] [--pass-token] [--value-fd <fd>] op <args...>
+         [--allow-reveal] [--pass-token] [--supervise] [--value-fd <fd>]
+         op <args...>
 opchain <identity> item-structure <item> [--vault <vault>]
 opchain <identity> secrets <list|check|inspect|validate> [path-or-ref]
 opchain <identity> expires <add|remove|list|scan> [args]
@@ -208,7 +230,7 @@ Read [SECURITY.md](SECURITY.md) for the threat model and every rule.
 
 ## Contributing
 
-Development needs [Bun](https://bun.sh) 1.3 or later.
+Development needs [Bun](https://bun.sh) 1.3.3 or later.
 
 ```bash
 git clone https://github.com/dungle-scrubs/opchain.git

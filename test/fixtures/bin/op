@@ -58,6 +58,29 @@ if [[ "${1:-}" == "inject" ]]; then
   exit 0
 fi
 
+if [[ -n "${OPCHAIN_TEST_OP_CALLS_LOG:-}" ]]; then
+  # macOS /bin/bash 3.2 has no EPOCHREALTIME; perl's clock works on both.
+  printf '%s %s\n' "${1:-}" "$(perl -MTime::HiRes=time -e 'printf "%.6f", time')" >> "$OPCHAIN_TEST_OP_CALLS_LOG"
+fi
+
+if [[ -n "${OPCHAIN_TEST_OP_RUN_TOKENS_LOG:-}" && "${1:-}" == "run" ]]; then
+  printf '%s\n' "${OP_SERVICE_ACCOUNT_TOKEN:-}" >> "$OPCHAIN_TEST_OP_RUN_TOKENS_LOG"
+fi
+
+if [[ -n "${OPCHAIN_TEST_OP_RUN_FAILS_FILE:-}" && "${1:-}" == "run" ]]; then
+  # A read the account refuses: the file holds how many runs still fail.
+  remaining="$(cat "$OPCHAIN_TEST_OP_RUN_FAILS_FILE")"
+  if (( remaining > 0 )); then
+    printf '%s\n' "$(( remaining - 1 ))" > "$OPCHAIN_TEST_OP_RUN_FAILS_FILE"
+    # A slow refusal, when asked for: seconds to wait before failing.
+    if [[ -n "${OPCHAIN_TEST_OP_RUN_FAIL_AFTER:-}" ]]; then
+      sleep "$OPCHAIN_TEST_OP_RUN_FAIL_AFTER"
+    fi
+    printf '[ERROR] Too many requests\n' >&2
+    exit "${OPCHAIN_TEST_OP_RUN_FAIL_CODE:-1}"
+  fi
+fi
+
 if [[ "${OPCHAIN_TEST_OP_RUN_EXEC:-}" == "1" ]]; then
   has_run=0
   for arg in "$@"; do

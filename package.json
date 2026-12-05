@@ -22,7 +22,7 @@
     "SECURITY.md"
   ],
   "scripts": {
-    "build": "bun build src/index.ts --compile --outfile dist/opchain && bun build src/oprun.ts --compile --outfile dist/oprun",
+    "build": "bun build src/index.ts --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --outfile dist/opchain && bun build src/oprun.ts --compile --outfile dist/oprun",
     "format": "biome format --write .",
     "install-local": "./scripts/install-local.sh",
     "lint": "biome lint .",

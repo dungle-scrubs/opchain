@@ -14,6 +14,7 @@ export function createCliOptions(
     allowEnvToken: false,
     allowReveal: false,
     passToken: false,
+    supervise: false,
     commandArgs: [],
     debug: false,
     debugFormat: "text",

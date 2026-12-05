@@ -24,6 +24,7 @@ function createCliOptions(commandArgs: readonly string[]): CliOptions {
     allowEnvToken: false,
     allowReveal: false,
     passToken: false,
+    supervise: false,
     commandArgs,
     debug: false,
     debugFormat: "text",

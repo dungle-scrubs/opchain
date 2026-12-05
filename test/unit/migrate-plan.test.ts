@@ -22,6 +22,7 @@ function createCliOptions(): CliOptions {
     allowEnvToken: false,
     allowReveal: false,
     passToken: false,
+    supervise: false,
     commandArgs: ["migrate-v1", "--dry-run"],
     debug: false,
     debugFormat: "text",
