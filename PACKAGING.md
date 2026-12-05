@@ -60,11 +60,10 @@ Connect API key.
 The release runs directly on the Mini, outside GitHub Actions. Its dedicated
 keychain, `~/Library/Keychains/opchain-signing.keychain-db`, holds the
 non-extractable Developer ID Application private key with `codesign` access,
-plus Apple's Developer ID G2 intermediate. The release command prompts for the
-keychain password, unlocks it only around signing, and relocks it on failure
-as well as success. The password is in 1Password, Infra,
-`opchain signing keychain (mini)`. No password is passed through argv or an
-environment variable.
+plus Apple's Developer ID G2 intermediate. The release command reads the
+keychain password from 1Password with no prompt, unlocks the keychain only
+around signing, and relocks it on failure as well as success. See "How the
+signing keychain is unlocked" below.
 
 Notarization uses the local Keychain profile `opchain-release`. It uses the
 existing App Store Connect API key; it does not need a new token. GitHub no
@@ -222,14 +221,15 @@ it through `opchain primary` by its reference,
 `SIGNING_KEYCHAIN_PASSWORD_REF` overrides the reference.
 
 After the build, the script compiles `scripts/unlock-keychain.swift` from the
-working checkout and runs it in the foreground. The helper:
+working checkout and waits for it. The helper:
 
 1. Starts `opchain primary --read --value-fd 3 op read <reference>` with
    descriptor 3 on a private pipe, in its own process group set at spawn.
-   Stop signals are held until the relay's pid is recorded.
-2. Waits for the relay without reaping it, kills its process group, then
-   reaps it and reads the pipe to EOF, as SECURITY.md asks of a relay caller.
-   A stop signal kills the group and exits with 128 plus the signal number.
+2. Reads the pipe while the relay runs. Once the relay exits, before reaping
+   it, kills its process group and reads the pipe to EOF, as SECURITY.md asks
+   of a relay caller. A stop signal kills the group and exits with 128 plus
+   the signal number; if the release script dies, the helper kills the group
+   and exits without unlocking.
 3. Drops `op read`'s trailing newline, refuses an empty value, and unlocks
    the keychain with `SecKeychainUnlock`, which fails rather than opening a
    dialog when the password is wrong.

@@ -1,7 +1,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { strict as assert } from "node:assert";
 import type { SpawnSyncReturns } from "node:child_process";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -312,7 +312,16 @@ exec "$FAKE_REAL_SHASUM" "$@"`,
 if [[ "$1" == swiftc ]]; then
   # A stand-in for the compiled unlock helper, which has its own tests.
   while [[ "$1" != -o ]]; do shift; done
-  printf '#!/bin/sh\\nprintf "unlock %%s\\\\n" "$*" >> "$FAKE_LOG"\\n[ "\${FAKE_UNLOCK_FAIL:-}" != 1 ]\\n' > "$2"
+  cat > "$2" <<'HELPER'
+#!/usr/bin/env bash
+printf 'unlock %s\\n' "$*" >> "$FAKE_LOG"
+if [[ -n "\${FAKE_UNLOCK_HANG:-}" ]]; then
+  trap 'printf "unlock stopped\\n" >> "$FAKE_LOG"; exit 143' TERM
+  printf '%s\\n' "$$" > "$FAKE_UNLOCK_HANG"
+  while :; do sleep 0.1; done
+fi
+[[ "\${FAKE_UNLOCK_FAIL:-}" != 1 ]]
+HELPER
   chmod +x "$2"
   exit 0
 fi
@@ -484,6 +493,37 @@ test("a failed unlock signs nothing and relocks", () => {
   expect(r.calls.some((line) => line.startsWith("gh release create"))).toBe(
     false,
   );
+});
+
+test("a stop while unlocking ends the helper before relocking, and signs nothing", async () => {
+  const f = fixture();
+  const helperFile = join(f.root, "helper.pid");
+  const child = spawn(
+    "bash",
+    [join(f.repo, "scripts/release-local.sh"), "v1.2.3"],
+    {
+      env: { ...f.env, FAKE_UNLOCK_HANG: helperFile },
+      stdio: "ignore",
+    },
+  );
+  const exited = new Promise<number | null>((resolve) => {
+    child.on("exit", (code) => resolve(code));
+  });
+  const deadline = Date.now() + 20_000;
+  while (!existsSync(helperFile) && Date.now() < deadline) {
+    await Bun.sleep(20);
+  }
+  child.kill("SIGTERM");
+  expect(await exited).toBe(143);
+  const calls = readFileSync(join(f.root, "calls"), "utf8").trim().split("\n");
+  const stopped = calls.indexOf("unlock stopped");
+  expect(stopped).toBeGreaterThan(-1);
+  expect(
+    calls.findIndex((line) => line.startsWith("security lock-keychain")),
+  ).toBeGreaterThan(stopped);
+  expect(calls.some((line) => line.includes("--sign "))).toBe(false);
+  const pid = Number(readFileSync(helperFile, "utf8").trim());
+  expect(() => process.kill(pid, 0)).toThrow();
 });
 
 test("refuses a password reference that is not op:// before releasing", () => {

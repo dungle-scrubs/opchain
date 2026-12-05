@@ -12,8 +12,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// The real helper, compiled once. Every run sets UNLOCK_KEYCHAIN_DRY_RUN, so
-// no test reaches a keychain API.
+// The real helper, compiled once with the test-only dry-run flag, so no test
+// reaches a keychain API.
 const canCompile =
   process.platform === "darwin" &&
   spawnSync("xcrun", ["--find", "swiftc"], { stdio: "ignore" }).status === 0;
@@ -32,6 +32,10 @@ set -eu
 if [[ -n "\${FAKE_DESCENDANT:-}" ]]; then
   sleep 30 >&3 &
   printf '%s\\n' "$!" > "$FAKE_DESCENDANT"
+fi
+if [[ -n "\${FAKE_BIG:-}" ]]; then
+  head -c 1048576 /dev/zero | tr '\\0' x >&3
+  exit 0
 fi
 if [[ -n "\${FAKE_HANG:-}" ]]; then
   printf '%s\\n' "$$" > "$FAKE_HANG"
@@ -57,6 +61,8 @@ beforeAll(() => {
       "swiftc",
       "-O",
       "-suppress-warnings",
+      "-D",
+      "UNLOCK_KEYCHAIN_DRY_RUN",
       "-o",
       helper,
       join(process.cwd(), "scripts/unlock-keychain.swift"),
@@ -77,7 +83,6 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     ...process.env,
     FAKE_LOG: join(root, `log-${Math.random()}`),
     PATH: `${bin}:${process.env.PATH ?? ""}`,
-    UNLOCK_KEYCHAIN_DRY_RUN: "1",
     ...extra,
   };
 }
@@ -155,6 +160,56 @@ describe.skipIf(!canCompile)("unlock-keychain helper", () => {
     });
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("could not start opchain");
+  });
+
+  test("a value over 4096 bytes is refused", () => {
+    const r = run({ FAKE_VALUE: "x".repeat(5000) });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("too long");
+  });
+
+  test("a relay writing far more than a pipe holds is refused, not waited on", () => {
+    const started = Date.now();
+    const r = run({ FAKE_BIG: "1" });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("too long");
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  test("the dry run is compiled in, never switched on at run time", () => {
+    const source = readFileSync(
+      join(process.cwd(), "scripts/unlock-keychain.swift"),
+      "utf8",
+    );
+    expect(source).toContain("#if UNLOCK_KEYCHAIN_DRY_RUN");
+    expect(source).not.toContain("environment[");
+  });
+
+  test("the helper stops the relay and exits when the release script dies", async () => {
+    const relayFile = join(root, "relay-orphan.pid");
+    const helperFile = join(root, "helper-orphan.pid");
+    // sh starts the helper, records its pid, then becomes a sleep we kill.
+    const parent = spawn(
+      "sh",
+      [
+        "-c",
+        `"$0" /no/keychain ${REF} & echo $! > "$1"; exec sleep 30`,
+        helper,
+        helperFile,
+      ],
+      { env: env({ FAKE_HANG: relayFile }), stdio: "ignore" },
+    );
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(relayFile) && Date.now() < deadline) {
+      await Bun.sleep(20);
+    }
+    parent.kill("SIGKILL");
+    const gone = Date.now() + 5_000;
+    while ((alive(relayFile) || alive(helperFile)) && Date.now() < gone) {
+      await Bun.sleep(50);
+    }
+    expect(alive(relayFile)).toBe(false);
+    expect(alive(helperFile)).toBe(false);
   });
 
   for (const [signal, status] of [
