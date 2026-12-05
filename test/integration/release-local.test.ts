@@ -228,7 +228,7 @@ function fixture(): {
   git(["push", "origin", "main", "refs/tags/v1.2.3"]);
   const tools = {
     bun: `printf 'bun %s\\n' "$*" >> "$FAKE_LOG"
-for name in MACOS_SIGNING_KEYCHAIN_PASSWORD APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
+for name in SIGNING_KEYCHAIN_PASSWORD MACOS_SIGNING_KEYCHAIN_PASSWORD APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
   if [[ \${!name+x} ]]; then printf 'legacy-env %s\\n' "$name" >> "$FAKE_LOG"; fi
 done
 [[ "\${FAKE_BUILD_FAIL:-}" != 1 ]] || exit "\${FAKE_BUILD_EXIT:-1}"
@@ -307,6 +307,11 @@ if [[ "$1" == find-identity ]]; then echo '  1) ABC "Test Identity"'; fi`,
 exec "$FAKE_REAL_SHASUM" "$@"`,
     uname: `if [[ "$1" == -s ]]; then echo "\${FAKE_OS:-Darwin}"; else echo arm64; fi`,
     xcrun: `printf 'xcrun %s\\n' "$*" >> "$FAKE_LOG"
+if [[ "$1" == swift ]]; then
+  cat > "$FAKE_LOG.unlock-stdin"
+  [[ "\${FAKE_UNLOCK_FAIL:-}" != 1 ]] || exit 1
+  exit 0
+fi
 if [[ "$2" == submit ]]; then
   printf '{"id":"fixture-1","status":"%s"}\\n' "\${FAKE_NOTARY_STATUS:-Accepted}"
   if [[ "\${FAKE_MUTATE_NOTARIZED:-}" == 1 ]]; then printf '# changed after notarization\\n' >> "$(cat "$FAKE_LOG.signed")"; fi
@@ -427,6 +432,52 @@ test("builds the immutable tag, signs, relocks, notarizes, uploads a draft, then
     "shasum",
     ["-a", "256", "-c", "opchain-v1.2.3-macos-arm64.tar.gz.sha256"],
     { cwd: f.assets, stdio: "ignore" },
+  );
+});
+
+test("unlocks with the password op run supplies, on stdin, and no build step sees it", () => {
+  const f = fixture();
+  const r = f.run(undefined, {
+    SIGNING_KEYCHAIN_PASSWORD: "fixture-keychain-password",
+  });
+  expect(r.status, r.stderr).toBe(0);
+  const unlock = r.calls.findIndex((line) => line.startsWith("xcrun swift "));
+  const keychain = join(
+    f.home,
+    "Library/Keychains/opchain-signing.keychain-db",
+  );
+  expect(r.calls[unlock]).toMatch(
+    /^xcrun swift -suppress-warnings \S+\/unlock-keychain\.swift \S+$/,
+  );
+  expect(r.calls[unlock]?.endsWith(` ${keychain}`)).toBe(true);
+  expect(readFileSync(join(f.root, "calls.unlock-stdin"), "utf8")).toBe(
+    "fixture-keychain-password",
+  );
+  expect(
+    r.calls.some((line) => line.startsWith("security unlock-keychain")),
+  ).toBe(false);
+  expect(unlock).toBeGreaterThan(r.calls.indexOf("bun run build"));
+  expect(unlock).toBeLessThan(
+    r.calls.findIndex((line) => line.startsWith("codesign --force")),
+  );
+  expect(r.calls.filter((line) => line.startsWith("legacy-env "))).toEqual([]);
+  expect(r.calls.join("\n")).not.toContain("fixture-keychain-password");
+  expect(r.stdout + r.stderr).not.toContain("fixture-keychain-password");
+});
+
+test("a failed unattended unlock signs nothing and relocks", () => {
+  const f = fixture();
+  const r = f.run(undefined, {
+    FAKE_UNLOCK_FAIL: "1",
+    SIGNING_KEYCHAIN_PASSWORD: "fixture-keychain-password",
+  });
+  expect(r.status).toBe(1);
+  expect(r.calls.some((line) => line.includes("--sign "))).toBe(false);
+  expect(
+    r.calls.some((line) => line.startsWith("security lock-keychain")),
+  ).toBe(true);
+  expect(r.calls.some((line) => line.startsWith("gh release create"))).toBe(
+    false,
   );
 });
 

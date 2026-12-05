@@ -3,11 +3,17 @@
 set -euo pipefail
 # Release credentials stay in Keychain; do not pass old CI secret variables to builds.
 unset MACOS_SIGNING_KEYCHAIN_PASSWORD APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER_ID
+# An unattended release gets the signing-keychain password from `op run`
+# (PACKAGING.md). It moves into an unexported variable at once, so no build
+# step, test or helper inherits it.
+keychain_password="${SIGNING_KEYCHAIN_PASSWORD-}"
+unset SIGNING_KEYCHAIN_PASSWORD
 
 usage() {
   printf '%s\n' 'Usage: release-local.sh <vX.Y.Z>' \
     'Build, sign, notarize, and publish an existing tag from origin/main.' \
-    'Requires the opchain-release notary Keychain profile; prompts to unlock the signing keychain.' \
+    'Requires the opchain-release notary Keychain profile. Unlocks the signing keychain with' \
+    'SIGNING_KEYCHAIN_PASSWORD when op run supplies it, and prompts for the password otherwise.' \
     'Exit 0: released; 1: validation or release failed; 2: usage error.'
 }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -86,9 +92,35 @@ for script in sign-macos.sh notarize-macos.sh; do
   git --no-replace-objects -C "$root" show "$commit:scripts/$script" > "$helpers/$script"
   chmod 700 "$helpers/$script"
 done
-# The CLI prompts for the password instead of putting it in argv or the environment.
 unlocked=1
-security unlock-keychain "$keychain"
+if [[ -n "$keychain_password" ]]; then
+  # The helper reads the password on stdin: never argv, a file or the environment.
+  cat > "$helpers/unlock-keychain.swift" <<'SWIFT'
+import Foundation
+import Security
+
+let path = CommandLine.arguments[1]
+let password = [UInt8](FileHandle.standardInput.readDataToEndOfFile())
+var opened: SecKeychain?
+guard SecKeychainOpen(path, &opened) == errSecSuccess, let keychain = opened else {
+  FileHandle.standardError.write(Data("error: could not open the signing keychain\n".utf8))
+  exit(1)
+}
+// usePassword true: a wrong password fails here and never opens a dialog.
+let status = password.withUnsafeBufferPointer {
+  SecKeychainUnlock(keychain, UInt32($0.count), $0.baseAddress, true)
+}
+guard status == errSecSuccess else {
+  FileHandle.standardError.write(Data("error: could not unlock the signing keychain (\(status))\n".utf8))
+  exit(1)
+}
+SWIFT
+  printf '%s' "$keychain_password" | xcrun swift -suppress-warnings "$helpers/unlock-keychain.swift" "$keychain"
+else
+  # The CLI prompts for the password instead of putting it in argv or the environment.
+  security unlock-keychain "$keychain"
+fi
+keychain_password=''
 "$helpers/sign-macos.sh" --identity "$identity" --keychain "$keychain" \
   --team-id "$team" --timestamp "$work/dist/opchain" "$work/dist/oprun"
 security lock-keychain "$keychain"

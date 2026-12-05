@@ -212,6 +212,26 @@ checks the hashes again before packaging. It rechecks the remote tag and release
 absence immediately before creating the draft. The signing-keychain password
 is requested interactively. To start from another Mac, use `ssh -t mini` first.
 
+### Release without a prompt
+
+An agent, or anyone without the password at hand, runs the release through
+`op run`, which reads the signing-keychain password from the 1Password item
+`opchain-release-signing` (field `keychain-password`) in the `Infra` vault:
+
+```bash
+SIGNING_KEYCHAIN_PASSWORD=op://Infra/opchain-release-signing/keychain-password \
+  opchain primary --read op run -- bun run release:local "$opchain_tag"
+```
+
+The script moves `SIGNING_KEYCHAIN_PASSWORD` into an unexported shell
+variable before anything else runs, so the install, tests, build and helpers
+never see it. After the build it writes a small Swift helper beside the
+signing helpers and pipes the password to it on stdin; the helper unlocks the
+signing keychain with `SecKeychainUnlock`, which fails rather than opening a
+dialog when the password is wrong. The password never appears in argv, a
+file or a child environment. Signing, relocking and the rest of the release
+are the same as the interactive run.
+
 Only an explicit local invocation starts a release. Pushing a tag alone no
 longer runs code on the Mini. Exit codes: 0 means released, 1 means validation
 or a release step failed, and 2 means invalid command usage. `--help` exits 0.
