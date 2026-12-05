@@ -37,15 +37,9 @@ work=''
 helpers=''
 hashes=''
 unlocked=0
-helper_pid=''
 cleanup() {
   local status=$?
   trap - EXIT
-  # The unlock helper ends before the relock, so it cannot unlock afterwards.
-  if [[ -n "$helper_pid" ]]; then
-    kill -TERM "$helper_pid" 2>/dev/null || true
-    wait "$helper_pid" 2>/dev/null || true
-  fi
   if [[ "$unlocked" == 1 ]] && ! security lock-keychain "$keychain"; then
     printf 'error: could not relock the signing keychain\n' >&2
     status=1
@@ -59,6 +53,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 work="$(mktemp -d)"
 remote="$(git -C "$root" config --get remote.origin.url)" || fail 'origin must be dungle-scrubs/opchain on GitHub'
 case "$remote" in
@@ -101,30 +96,12 @@ done
 # never appears in argv, a file, a variable or an environment.
 xcrun swiftc -O -suppress-warnings -o "$helpers/unlock-keychain" "$root/scripts/unlock-keychain.swift"
 unlocked=1
-# While the helper runs, a stop only records itself: the helper is started and
-# its pid saved before anything acts on the stop. The helper watches this
-# script too, and stops on its own if the script dies.
-stop_status=''
-trap 'stop_status=130' INT
-trap 'stop_status=143' TERM
-trap 'stop_status=129' HUP
-"$helpers/unlock-keychain" "$keychain" "$password_ref" &
-helper_pid=$!
-helper_status=0
-while :; do
-  [[ -z "$stop_status" ]] || exit "$stop_status"
-  helper_status=0
-  wait "$helper_pid" || helper_status=$?
-  [[ -z "$stop_status" ]] || exit "$stop_status"
-  # wait returns early only for a trapped signal, which sets stop_status.
-  kill -0 "$helper_pid" 2>/dev/null || break
-done
-helper_pid=''
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap - HUP
-[[ -z "$stop_status" ]] || exit "$stop_status"
-[[ "$helper_status" == 0 ]] || fail 'could not unlock the signing keychain'
+# The helper runs in the foreground. Bash runs a trap only after the foreground
+# command ends, so a stop sent to this script cannot relock while the helper
+# can still unlock, and nothing here signals the helper by pid. A terminal's
+# Ctrl-C or hangup reaches the helper directly; it gives the relay 60 s, and
+# it stops without unlocking if this script dies.
+"$helpers/unlock-keychain" "$keychain" "$password_ref" || fail 'could not unlock the signing keychain'
 "$helpers/sign-macos.sh" --identity "$identity" --keychain "$keychain" \
   --team-id "$team" --timestamp "$work/dist/opchain" "$work/dist/oprun"
 security lock-keychain "$keychain"

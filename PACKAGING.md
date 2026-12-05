@@ -221,11 +221,13 @@ it through `opchain primary` by its reference,
 `SIGNING_KEYCHAIN_PASSWORD_REF` overrides the reference.
 
 After the build, the script compiles `scripts/unlock-keychain.swift` from the
-working checkout and waits for it. The helper:
+working checkout and runs it in the foreground, so a stop sent to the script
+takes effect only after the helper ends, and the relock always follows it. A
+terminal's Ctrl-C or hangup reaches the helper directly. The helper:
 
 1. Starts `opchain primary --read --value-fd 3 op read <reference>` with
    descriptor 3 on a private pipe, in its own process group set at spawn.
-2. Reads the pipe while the relay runs. Once the relay exits, before reaping
+2. Reads the pipe while the relay runs, for at most 60 s. Once the relay exits, before reaping
    it, kills its process group and reads the pipe to EOF, as SECURITY.md asks
    of a relay caller. A stop signal kills the group and exits with 128 plus
    the signal number; if the release script dies, the helper kills the group

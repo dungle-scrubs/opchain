@@ -176,6 +176,16 @@ describe.skipIf(!canCompile)("unlock-keychain helper", () => {
     expect(Date.now() - started).toBeLessThan(10_000);
   });
 
+  test("a relay that never finishes is stopped at the deadline", () => {
+    const relayFile = join(root, "relay-deadline.pid");
+    const started = Date.now();
+    const r = run({ FAKE_HANG: relayFile });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("opchain did not finish within 3 s");
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(alive(relayFile)).toBe(false);
+  });
+
   test("the dry run is compiled in, never switched on at run time", () => {
     const source = readFileSync(
       join(process.cwd(), "scripts/unlock-keychain.swift"),

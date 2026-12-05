@@ -316,9 +316,9 @@ if [[ "$1" == swiftc ]]; then
 #!/usr/bin/env bash
 printf 'unlock %s\\n' "$*" >> "$FAKE_LOG"
 if [[ -n "\${FAKE_UNLOCK_HANG:-}" ]]; then
-  trap 'printf "unlock stopped\\n" >> "$FAKE_LOG"; exit 143' TERM
   printf '%s\\n' "$$" > "$FAKE_UNLOCK_HANG"
-  while :; do sleep 0.1; done
+  sleep 1
+  printf 'unlock finished\\n' >> "$FAKE_LOG"
 fi
 [[ "\${FAKE_UNLOCK_FAIL:-}" != 1 ]]
 HELPER
@@ -495,7 +495,7 @@ test("a failed unlock signs nothing and relocks", () => {
   );
 });
 
-test("a stop while unlocking ends the helper before relocking, and signs nothing", async () => {
+test("a stop while unlocking waits for the helper, then relocks and signs nothing", async () => {
   const f = fixture();
   const helperFile = join(f.root, "helper.pid");
   const child = spawn(
@@ -516,7 +516,8 @@ test("a stop while unlocking ends the helper before relocking, and signs nothing
   child.kill("SIGTERM");
   expect(await exited).toBe(143);
   const calls = readFileSync(join(f.root, "calls"), "utf8").trim().split("\n");
-  const stopped = calls.indexOf("unlock stopped");
+  // The stop reached only the script, which let the helper finish first.
+  const stopped = calls.indexOf("unlock finished");
   expect(stopped).toBeGreaterThan(-1);
   expect(
     calls.findIndex((line) => line.startsWith("security lock-keychain")),

@@ -13,14 +13,23 @@
 // the signal number; the script's exit kills it and exits 1. Neither unlocks.
 //
 // Built with -D UNLOCK_KEYCHAIN_DRY_RUN (tests only), it stops before the
-// keychain and prints only the password's length.
+// keychain, prints only the password's length, and gives the relay 3 s, not 60.
 
 import Darwin
 import Foundation
 import Security
 
 let maxPasswordBytes = 4096
-let eofDeadlineSeconds = 5.0
+let chunkBytes = 1024
+#if UNLOCK_KEYCHAIN_DRY_RUN
+  let relayDeadlineNanos: UInt64 = 3_000_000_000
+#else
+  let relayDeadlineNanos: UInt64 = 60_000_000_000
+#endif
+let eofDeadlineNanos: UInt64 = 5_000_000_000
+
+/// A monotonic clock, so a wall-clock change cannot stretch a deadline.
+func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
 
 func fail(_ message: String) -> Never {
   FileHandle.standardError.write(Data("error: \(message)\n".utf8))
@@ -101,7 +110,10 @@ let spawnError = posix_spawnp(&relay, "opchain", &actions, &attributes, &argv, e
 close(writeEnd)
 check(spawnError, "could not start opchain")
 
+// Reserved up front so appending never reallocates and frees an unwiped copy:
+// drain stops once the value passes maxPasswordBytes, one chunk at most later.
 var password: [UInt8] = []
+password.reserveCapacity(maxPasswordBytes + chunkBytes)
 // Once reaped, the relay's pid and group id may be reused: never signal them.
 var relayReaped = false
 
@@ -125,17 +137,19 @@ func reapRelay() -> Int32 {
   return status
 }
 
+func wipe() { for index in password.indices { password[index] = 0 } }
+
 func stop(_ code: Int32, _ message: String? = nil) -> Never {
   endRelay()
   if !relayReaped { _ = reapRelay() }
-  for index in password.indices { password[index] = 0 }
+  wipe()
   if let message { FileHandle.standardError.write(Data("error: \(message)\n".utf8)) }
   exit(code)
 }
 
 /// Reads what the pipe holds now. False at EOF.
 func drain() -> Bool {
-  var chunk = [UInt8](repeating: 0, count: 1024)
+  var chunk = [UInt8](repeating: 0, count: chunkBytes)
   while true {
     let count = read(readEnd, &chunk, chunk.count)
     if count > 0 {
@@ -164,9 +178,10 @@ var pipeOpen = true
 let noEvent = kevent(ident: 0, filter: 0, flags: 0, fflags: 0, data: 0, udata: nil)
 var events = Array(repeating: noEvent, count: 8)
 
-/// Handles one round of events. The pipe is read whenever it is readable.
-func poll() {
-  var timeout = timespec(tv_sec: 0, tv_nsec: 50_000_000)
+/// Handles one round of events, waiting up to 50 ms, or not at all when
+/// `wait` is false. The pipe is read whenever it is readable.
+func poll(wait: Bool = true) {
+  var timeout = timespec(tv_sec: 0, tv_nsec: wait ? 50_000_000 : 0)
   let count = kevent(queue, nil, 0, &events, Int32(events.count), &timeout)
   if count < 0 {
     if errno == EINTR { return }
@@ -183,14 +198,18 @@ func poll() {
   if getppid() != parent { stop(1, "the release script exited") }
 }
 
-while !relayExited() { poll() }
+let relayDeadline = now() + relayDeadlineNanos
+while !relayExited() {
+  if now() > relayDeadline { stop(1, "opchain did not finish within \(relayDeadlineNanos / 1_000_000_000) s") }
+  poll()
+}
 // The relay has exited but is not reaped: kill its group, then read to EOF.
 endRelay()
-let eofDeadline = Date().addingTimeInterval(eofDeadlineSeconds)
+let eofDeadline = now() + eofDeadlineNanos
 while pipeOpen {
   pipeOpen = drain()
   if pipeOpen {
-    if Date() > eofDeadline { stop(1, "the relay's pipe stayed open") }
+    if now() > eofDeadline { stop(1, "the relay's pipe stayed open") }
     poll()
   }
 }
@@ -203,6 +222,8 @@ guard exitedNormally && (status >> 8) & 0xff == 0 else {
 // `op read` ends the value with one newline.
 if password.last == 0x0A { password.removeLast() }
 guard !password.isEmpty else { fail("no signing-keychain password arrived") }
+// A stop or the script's exit already queued wins over the unlock.
+poll(wait: false)
 
 #if UNLOCK_KEYCHAIN_DRY_RUN
   print("read \(password.count) bytes")
@@ -210,13 +231,14 @@ guard !password.isEmpty else { fail("no signing-keychain password arrived") }
 #else
   var opened: SecKeychain?
   guard SecKeychainOpen(keychainPath, &opened) == errSecSuccess, let keychain = opened else {
+    wipe()
     fail("could not open the signing keychain")
   }
   // usePassword true: a wrong password fails here and never opens a dialog.
   let unlockStatus = password.withUnsafeBufferPointer {
     SecKeychainUnlock(keychain, UInt32($0.count), $0.baseAddress, true)
   }
-  for index in password.indices { password[index] = 0 }
+  wipe()
   guard unlockStatus == errSecSuccess else {
     fail("could not unlock the signing keychain (\(unlockStatus))")
   }
