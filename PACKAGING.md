@@ -209,33 +209,34 @@ It runs lint, types, unit and integration tests before building and signing.
 After signing it records both binary hashes in a separate temporary directory
 that helpers and smoke copies do not use. It notarizes, smoke-tests copies, and
 checks the hashes again before packaging. It rechecks the remote tag and release
-absence immediately before creating the draft. The signing-keychain password
-is requested interactively. To start from another Mac, use `ssh -t mini` first.
+absence immediately before creating the draft. To start from another Mac, use
+`ssh mini` first.
 
-### Release without a prompt
+### How the signing keychain is unlocked
 
-An agent, or anyone without the password at hand, names the 1Password item
-that holds the signing-keychain password, `opchain-release-signing` (field
-`keychain-password`) in the `Infra` vault:
+The release asks for no password, so an agent can run it. The
+signing-keychain password is in the 1Password item
+`opchain signing keychain (mini)` in the `Infra` vault, and the script reads
+it through `opchain primary` by its reference,
+`op://Infra/5a2lsfcj452rmb3uo63tswi3he/password`.
+`SIGNING_KEYCHAIN_PASSWORD_REF` overrides the reference.
 
-```bash
-SIGNING_KEYCHAIN_PASSWORD_REF=op://Infra/opchain-release-signing/keychain-password \
-  bun run release:local "$opchain_tag"
-```
+After the build, the script compiles `scripts/unlock-keychain.swift` from the
+working checkout and runs it in the foreground. The helper:
 
-Only the reference travels through the environment. After the build, the
-script writes a small Swift helper beside the signing helpers and runs
-`opchain primary --read --value-fd 3 op read <reference>` with descriptor 3
-on a FIFO in its private helpers folder that feeds the helper's stdin. Each
-side runs in its own process group, which the script kills after the relay
-exits and on any stop, as SECURITY.md requires of a relay caller. The helper
-drops `op read`'s trailing newline,
-refuses an empty value, and unlocks the signing keychain with
-`SecKeychainUnlock`, which fails rather than opening a dialog when the
-password is wrong. Both commands must succeed before anything is signed. The
-password never appears in argv, a file, a shell variable or an environment,
-so a traced or auto-exporting shell shows only the reference. Signing,
-relocking and the rest of the release are the same as the interactive run.
+1. Starts `opchain primary --read --value-fd 3 op read <reference>` with
+   descriptor 3 on a private pipe, in its own process group set at spawn.
+   Stop signals are held until the relay's pid is recorded.
+2. Waits for the relay without reaping it, kills its process group, then
+   reaps it and reads the pipe to EOF, as SECURITY.md asks of a relay caller.
+   A stop signal kills the group and exits with 128 plus the signal number.
+3. Drops `op read`'s trailing newline, refuses an empty value, and unlocks
+   the keychain with `SecKeychainUnlock`, which fails rather than opening a
+   dialog when the password is wrong.
+
+The password never appears in argv, a file, a shell variable or an
+environment. A failed read or unlock stops the release before signing, and
+the script relocks the keychain on every exit.
 
 Only an explicit local invocation starts a release. Pushing a tag alone no
 longer runs code on the Mini. Exit codes: 0 means released, 1 means validation

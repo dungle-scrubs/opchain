@@ -7,8 +7,8 @@ unset MACOS_SIGNING_KEYCHAIN_PASSWORD APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_PATH
 usage() {
   printf '%s\n' 'Usage: release-local.sh <vX.Y.Z>' \
     'Build, sign, notarize, and publish an existing tag from origin/main.' \
-    'Requires the opchain-release notary Keychain profile. With SIGNING_KEYCHAIN_PASSWORD_REF set to' \
-    'an op:// reference, reads the signing-keychain password through opchain; otherwise prompts for it.' \
+    'Requires the opchain-release notary Keychain profile. Reads the signing-keychain password through' \
+    'opchain from 1Password (SIGNING_KEYCHAIN_PASSWORD_REF overrides the op:// reference); no prompt.' \
     'Exit 0: released; 1: validation or release failed; 2: usage error.'
 }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -20,13 +20,12 @@ fi
 tag="$1"
 [[ "${GITHUB_ACTIONS:-}" != true ]] || fail 'run this command directly on the Mini, outside Actions'
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || fail 'an Apple silicon Mac is required'
-for tool in git bun gh jq security xcrun tar shasum perl mkfifo; do
+for tool in git bun gh jq security xcrun tar shasum opchain; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is required"
 done
-if [[ -n "${SIGNING_KEYCHAIN_PASSWORD_REF-}" ]]; then
-  [[ "$SIGNING_KEYCHAIN_PASSWORD_REF" == op://* ]] || fail 'SIGNING_KEYCHAIN_PASSWORD_REF must be an op:// reference'
-  command -v opchain >/dev/null 2>&1 || fail 'opchain is required to read the signing-keychain password'
-fi
+# The 1Password item "opchain signing keychain (mini)" in Infra.
+password_ref="${SIGNING_KEYCHAIN_PASSWORD_REF:-op://Infra/5a2lsfcj452rmb3uo63tswi3he/password}"
+[[ "$password_ref" == op://* ]] || fail 'SIGNING_KEYCHAIN_PASSWORD_REF must be an op:// reference'
 root="$(cd "$(dirname "$0")/.." && pwd)"
 repo='dungle-scrubs/opchain'
 keychain="$HOME/Library/Keychains/opchain-signing.keychain-db"
@@ -38,16 +37,9 @@ work=''
 helpers=''
 hashes=''
 unlocked=0
-relay_pid=''
-helper_pid=''
 cleanup() {
   local status=$?
   trap - EXIT
-  # A stop while the password is being read: end both process groups first.
-  # Before setpgrp has run, the group does not exist yet: kill the process itself.
-  for pid in "$relay_pid" "$helper_pid"; do
-    [[ -z "$pid" ]] || kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
-  done
   if [[ "$unlocked" == 1 ]] && ! security lock-keychain "$keychain"; then
     printf 'error: could not relock the signing keychain\n' >&2
     status=1
@@ -98,60 +90,12 @@ for script in sign-macos.sh notarize-macos.sh; do
   git --no-replace-objects -C "$root" show "$commit:scripts/$script" > "$helpers/$script"
   chmod 700 "$helpers/$script"
 done
+# The unlock helper reads the password through opchain's value relay and owns
+# the relay's process group (scripts/unlock-keychain.swift), so the password
+# never appears in argv, a file, a variable or an environment.
+xcrun swiftc -O -suppress-warnings -o "$helpers/unlock-keychain" "$root/scripts/unlock-keychain.swift"
 unlocked=1
-if [[ -n "${SIGNING_KEYCHAIN_PASSWORD_REF-}" ]]; then
-  # The password goes from opchain's relay descriptor straight into the
-  # helper's stdin: never argv, a file, a variable or an environment.
-  cat > "$helpers/unlock-keychain.swift" <<'SWIFT'
-import Foundation
-import Security
-
-func fail(_ message: String) -> Never {
-  FileHandle.standardError.write(Data("error: \(message)\n".utf8))
-  exit(1)
-}
-
-var password = [UInt8](FileHandle.standardInput.readDataToEndOfFile())
-// `op read` ends the value with one newline.
-if password.last == 0x0A { password.removeLast() }
-guard !password.isEmpty else { fail("no signing-keychain password arrived") }
-var opened: SecKeychain?
-guard SecKeychainOpen(CommandLine.arguments[1], &opened) == errSecSuccess, let keychain = opened else {
-  fail("could not open the signing keychain")
-}
-// usePassword true: a wrong password fails here and never opens a dialog.
-let status = password.withUnsafeBufferPointer {
-  SecKeychainUnlock(keychain, UInt32($0.count), $0.baseAddress, true)
-}
-guard status == errSecSuccess else { fail("could not unlock the signing keychain (\(status))") }
-SWIFT
-  # A FIFO in the private helpers folder carries the value; it holds no data at rest.
-  mkfifo -m 600 "$helpers/keychain-password"
-  # Each side runs in its own process group (SECURITY.md: the relay's process
-  # lifecycle is the caller's), so cleanup can kill everything either started.
-  perl -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec { $ARGV[0] } @ARGV or die "exec: $!"' \
-    xcrun swift -suppress-warnings "$helpers/unlock-keychain.swift" "$keychain" \
-    < "$helpers/keychain-password" &
-  helper_pid=$!
-  perl -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec { $ARGV[0] } @ARGV or die "exec: $!"' \
-    opchain primary --read --value-fd 3 op read "$SIGNING_KEYCHAIN_PASSWORD_REF" \
-    3> "$helpers/keychain-password" >/dev/null &
-  relay_pid=$!
-  relay_status=0
-  wait "$relay_pid" || relay_status=$?
-  # Kill the relay's group after it exits and before waiting for the FIFO's EOF:
-  # a descendant holding the write end would otherwise keep the helper waiting.
-  kill -KILL -- "-$relay_pid" 2>/dev/null || true
-  relay_pid=''
-  helper_status=0
-  wait "$helper_pid" || helper_status=$?
-  helper_pid=''
-  [[ "$relay_status" == 0 ]] || fail "could not read the signing-keychain password (opchain exited $relay_status)"
-  [[ "$helper_status" == 0 ]] || fail 'could not unlock the signing keychain'
-else
-  # The CLI prompts for the password instead of putting it in argv or the environment.
-  security unlock-keychain "$keychain"
-fi
+"$helpers/unlock-keychain" "$keychain" "$password_ref"
 "$helpers/sign-macos.sh" --identity "$identity" --keychain "$keychain" \
   --team-id "$team" --timestamp "$work/dist/opchain" "$work/dist/oprun"
 security lock-keychain "$keychain"
