@@ -1,7 +1,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { strict as assert } from "node:assert";
 import type { SpawnSyncReturns } from "node:child_process";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -195,6 +195,7 @@ function fixture(): {
     "release-local.sh",
     "sign-macos.sh",
     "notarize-macos.sh",
+    "unlock-keychain.swift",
   ]) {
     copyFileSync(
       join(process.cwd(), "scripts", name),
@@ -299,6 +300,7 @@ if [[ "$1" == pack ]]; then
   done
   printf ']}]\\n'
 elif [[ "$1" == publish ]]; then touch "$FAKE_NPM_PUBLISHED"; fi`,
+    opchain: `printf 'opchain %s\\n' "$*" >> "$FAKE_LOG"`,
     rmdir: `[[ "\${FAKE_RMDIR_FAIL:-}" != 1 ]] || exit 1
 exec /bin/rmdir "$@"`,
     security: `printf 'security %s\\n' "$*" >> "$FAKE_LOG"
@@ -307,6 +309,22 @@ if [[ "$1" == find-identity ]]; then echo '  1) ABC "Test Identity"'; fi`,
 exec "$FAKE_REAL_SHASUM" "$@"`,
     uname: `if [[ "$1" == -s ]]; then echo "\${FAKE_OS:-Darwin}"; else echo arm64; fi`,
     xcrun: `printf 'xcrun %s\\n' "$*" >> "$FAKE_LOG"
+if [[ "$1" == swiftc ]]; then
+  # A stand-in for the compiled unlock helper, which has its own tests.
+  while [[ "$1" != -o ]]; do shift; done
+  cat > "$2" <<'HELPER'
+#!/usr/bin/env bash
+printf 'unlock %s\\n' "$*" >> "$FAKE_LOG"
+if [[ -n "\${FAKE_UNLOCK_HANG:-}" ]]; then
+  printf '%s\\n' "$$" > "$FAKE_UNLOCK_HANG"
+  sleep 1
+  printf 'unlock finished\\n' >> "$FAKE_LOG"
+fi
+[[ "\${FAKE_UNLOCK_FAIL:-}" != 1 ]]
+HELPER
+  chmod +x "$2"
+  exit 0
+fi
 if [[ "$2" == submit ]]; then
   printf '{"id":"fixture-1","status":"%s"}\\n' "\${FAKE_NOTARY_STATUS:-Accepted}"
   if [[ "\${FAKE_MUTATE_NOTARIZED:-}" == 1 ]]; then printf '# changed after notarization\\n' >> "$(cat "$FAKE_LOG.signed")"; fi
@@ -417,8 +435,8 @@ test("builds the immutable tag, signs, relocks, notarizes, uploads a draft, then
     "https://github.com/dungle-scrubs/opchain/actions/runs/123456",
   );
   expect(
-    r.calls.find((line) => line.startsWith("security unlock-keychain")),
-  ).not.toContain(" -p ");
+    r.calls.some((line) => line.startsWith("security unlock-keychain")),
+  ).toBe(false);
   expect(existsSync(join(f.root, "published"))).toBe(true);
   expect(existsSync(join(f.repo, ".git/opchain-local-release.lock"))).toBe(
     false,
@@ -428,6 +446,93 @@ test("builds the immutable tag, signs, relocks, notarizes, uploads a draft, then
     ["-a", "256", "-c", "opchain-v1.2.3-macos-arm64.tar.gz.sha256"],
     { cwd: f.assets, stdio: "ignore" },
   );
+});
+
+const DEFAULT_REF = "op://Infra/5a2lsfcj452rmb3uo63tswi3he/password";
+
+test("unlocks through the compiled helper with the 1Password reference, after the build and before signing", () => {
+  const f = fixture();
+  const r = f.run();
+  expect(r.status, r.stderr).toBe(0);
+  const keychain = join(
+    f.home,
+    "Library/Keychains/opchain-signing.keychain-db",
+  );
+  expect(r.calls).toContain(`unlock ${keychain} ${DEFAULT_REF}`);
+  const compile = r.calls.findIndex((line) => line.startsWith("xcrun swiftc "));
+  expect(r.calls[compile]).toMatch(
+    / -o \S+\/unlock-keychain \S+\/scripts\/unlock-keychain\.swift$/,
+  );
+  const unlock = r.calls.indexOf(`unlock ${keychain} ${DEFAULT_REF}`);
+  expect(compile).toBeGreaterThan(r.calls.indexOf("bun run build"));
+  expect(unlock).toBeGreaterThan(compile);
+  expect(unlock).toBeLessThan(
+    r.calls.findIndex((line) => line.startsWith("codesign --force")),
+  );
+});
+
+test("SIGNING_KEYCHAIN_PASSWORD_REF overrides the reference", () => {
+  const f = fixture();
+  const r = f.run(undefined, {
+    SIGNING_KEYCHAIN_PASSWORD_REF: "op://Infra/other/password",
+  });
+  expect(r.status, r.stderr).toBe(0);
+  expect(
+    r.calls.some((line) => line.endsWith(" op://Infra/other/password")),
+  ).toBe(true);
+});
+
+test("a failed unlock signs nothing and relocks", () => {
+  const f = fixture();
+  const r = f.run(undefined, { FAKE_UNLOCK_FAIL: "1" });
+  expect(r.status).toBe(1);
+  expect(r.calls.some((line) => line.includes("--sign "))).toBe(false);
+  expect(
+    r.calls.some((line) => line.startsWith("security lock-keychain")),
+  ).toBe(true);
+  expect(r.calls.some((line) => line.startsWith("gh release create"))).toBe(
+    false,
+  );
+});
+
+test("a stop while unlocking waits for the helper, then relocks and signs nothing", async () => {
+  const f = fixture();
+  const helperFile = join(f.root, "helper.pid");
+  const child = spawn(
+    "bash",
+    [join(f.repo, "scripts/release-local.sh"), "v1.2.3"],
+    {
+      env: { ...f.env, FAKE_UNLOCK_HANG: helperFile },
+      stdio: "ignore",
+    },
+  );
+  const exited = new Promise<number | null>((resolve) => {
+    child.on("exit", (code) => resolve(code));
+  });
+  const deadline = Date.now() + 20_000;
+  while (!existsSync(helperFile) && Date.now() < deadline) {
+    await Bun.sleep(20);
+  }
+  child.kill("SIGTERM");
+  expect(await exited).toBe(143);
+  const calls = readFileSync(join(f.root, "calls"), "utf8").trim().split("\n");
+  // The stop reached only the script, which let the helper finish first.
+  const stopped = calls.indexOf("unlock finished");
+  expect(stopped).toBeGreaterThan(-1);
+  expect(
+    calls.findIndex((line) => line.startsWith("security lock-keychain")),
+  ).toBeGreaterThan(stopped);
+  expect(calls.some((line) => line.includes("--sign "))).toBe(false);
+  const pid = Number(readFileSync(helperFile, "utf8").trim());
+  expect(() => process.kill(pid, 0)).toThrow();
+});
+
+test("refuses a password reference that is not op:// before releasing", () => {
+  const f = fixture();
+  const r = f.run(undefined, { SIGNING_KEYCHAIN_PASSWORD_REF: "Infra/item" });
+  expect(r.status).toBe(1);
+  expect(r.stderr).toContain("must be an op:// reference");
+  expect(r.calls).toEqual([]);
 });
 
 test("rejects usage, CI execution, and a non-Mac before invoking release tools", () => {
@@ -473,9 +578,7 @@ test("creates helpers from the unreplaced commit only after tag tests and build"
   );
   expect(refreshes).toHaveLength(2);
   const build = r.calls.indexOf("bun run build");
-  const unlock = r.calls.findIndex((line) =>
-    line.startsWith("security unlock-keychain"),
-  );
+  const unlock = r.calls.findIndex((line) => line.startsWith("unlock "));
   expect(build).toBeGreaterThan(-1);
   for (const refresh of refreshes) {
     expect(refresh).toContain("--no-replace-objects");
@@ -656,7 +759,8 @@ test("a failed signature relocks the keychain and never notarizes or publishes",
   expect(
     r.calls.some(
       (line) =>
-        line.startsWith("xcrun ") || line.startsWith("gh release create"),
+        line.startsWith("xcrun notarytool") ||
+        line.startsWith("gh release create"),
     ),
   ).toBe(false);
 });

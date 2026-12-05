@@ -60,11 +60,10 @@ Connect API key.
 The release runs directly on the Mini, outside GitHub Actions. Its dedicated
 keychain, `~/Library/Keychains/opchain-signing.keychain-db`, holds the
 non-extractable Developer ID Application private key with `codesign` access,
-plus Apple's Developer ID G2 intermediate. The release command prompts for the
-keychain password, unlocks it only around signing, and relocks it on failure
-as well as success. The password is in 1Password, Infra,
-`opchain signing keychain (mini)`. No password is passed through argv or an
-environment variable.
+plus Apple's Developer ID G2 intermediate. The release command reads the
+keychain password from 1Password with no prompt, unlocks the keychain only
+around signing, and relocks it on failure as well as success. See "How the
+signing keychain is unlocked" below.
 
 Notarization uses the local Keychain profile `opchain-release`. It uses the
 existing App Store Connect API key; it does not need a new token. GitHub no
@@ -209,8 +208,37 @@ It runs lint, types, unit and integration tests before building and signing.
 After signing it records both binary hashes in a separate temporary directory
 that helpers and smoke copies do not use. It notarizes, smoke-tests copies, and
 checks the hashes again before packaging. It rechecks the remote tag and release
-absence immediately before creating the draft. The signing-keychain password
-is requested interactively. To start from another Mac, use `ssh -t mini` first.
+absence immediately before creating the draft. To start from another Mac, use
+`ssh mini` first.
+
+### How the signing keychain is unlocked
+
+The release asks for no password, so an agent can run it. The
+signing-keychain password is in the 1Password item
+`opchain signing keychain (mini)` in the `Infra` vault, and the script reads
+it through `opchain primary` by its reference,
+`op://Infra/5a2lsfcj452rmb3uo63tswi3he/password`.
+`SIGNING_KEYCHAIN_PASSWORD_REF` overrides the reference.
+
+After the build, the script compiles `scripts/unlock-keychain.swift` from the
+working checkout and runs it in the foreground, so a stop sent to the script
+takes effect only after the helper ends, and the relock always follows it. A
+terminal's Ctrl-C or hangup reaches the helper directly. The helper:
+
+1. Starts `opchain primary --read --value-fd 3 op read <reference>` with
+   descriptor 3 on a private pipe, in its own process group set at spawn.
+2. Reads the pipe while the relay runs, for at most 60 s. Once the relay exits, before reaping
+   it, kills its process group and reads the pipe to EOF, as SECURITY.md asks
+   of a relay caller. A stop signal kills the group and exits with 128 plus
+   the signal number; if the release script dies, the helper kills the group
+   and exits without unlocking.
+3. Drops `op read`'s trailing newline, refuses an empty value, and unlocks
+   the keychain with `SecKeychainUnlock`, which fails rather than opening a
+   dialog when the password is wrong.
+
+The password never appears in argv, a file, a shell variable or an
+environment. A failed read or unlock stops the release before signing, and
+the script relocks the keychain on every exit.
 
 Only an explicit local invocation starts a release. Pushing a tag alone no
 longer runs code on the Mini. Exit codes: 0 means released, 1 means validation

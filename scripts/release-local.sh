@@ -7,7 +7,8 @@ unset MACOS_SIGNING_KEYCHAIN_PASSWORD APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_PATH
 usage() {
   printf '%s\n' 'Usage: release-local.sh <vX.Y.Z>' \
     'Build, sign, notarize, and publish an existing tag from origin/main.' \
-    'Requires the opchain-release notary Keychain profile; prompts to unlock the signing keychain.' \
+    'Requires the opchain-release notary Keychain profile. Reads the signing-keychain password through' \
+    'opchain from 1Password (SIGNING_KEYCHAIN_PASSWORD_REF overrides the op:// reference); no prompt.' \
     'Exit 0: released; 1: validation or release failed; 2: usage error.'
 }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -19,9 +20,12 @@ fi
 tag="$1"
 [[ "${GITHUB_ACTIONS:-}" != true ]] || fail 'run this command directly on the Mini, outside Actions'
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || fail 'an Apple silicon Mac is required'
-for tool in git bun gh jq security xcrun tar shasum; do
+for tool in git bun gh jq security xcrun tar shasum opchain; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is required"
 done
+# The 1Password item "opchain signing keychain (mini)" in Infra.
+password_ref="${SIGNING_KEYCHAIN_PASSWORD_REF:-op://Infra/5a2lsfcj452rmb3uo63tswi3he/password}"
+[[ "$password_ref" == op://* ]] || fail 'SIGNING_KEYCHAIN_PASSWORD_REF must be an op:// reference'
 root="$(cd "$(dirname "$0")/.." && pwd)"
 repo='dungle-scrubs/opchain'
 keychain="$HOME/Library/Keychains/opchain-signing.keychain-db"
@@ -49,6 +53,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 work="$(mktemp -d)"
 remote="$(git -C "$root" config --get remote.origin.url)" || fail 'origin must be dungle-scrubs/opchain on GitHub'
 case "$remote" in
@@ -86,9 +91,17 @@ for script in sign-macos.sh notarize-macos.sh; do
   git --no-replace-objects -C "$root" show "$commit:scripts/$script" > "$helpers/$script"
   chmod 700 "$helpers/$script"
 done
-# The CLI prompts for the password instead of putting it in argv or the environment.
+# The unlock helper reads the password through opchain's value relay and owns
+# the relay's process group (scripts/unlock-keychain.swift), so the password
+# never appears in argv, a file, a variable or an environment.
+xcrun swiftc -O -suppress-warnings -o "$helpers/unlock-keychain" "$root/scripts/unlock-keychain.swift"
 unlocked=1
-security unlock-keychain "$keychain"
+# The helper runs in the foreground. Bash runs a trap only after the foreground
+# command ends, so a stop sent to this script cannot relock while the helper
+# can still unlock, and nothing here signals the helper by pid. A terminal's
+# Ctrl-C or hangup reaches the helper directly; it gives the relay 60 s, and
+# it stops without unlocking if this script dies.
+"$helpers/unlock-keychain" "$keychain" "$password_ref" || fail 'could not unlock the signing keychain'
 "$helpers/sign-macos.sh" --identity "$identity" --keychain "$keychain" \
   --team-id "$team" --timestamp "$work/dist/opchain" "$work/dist/oprun"
 security lock-keychain "$keychain"
