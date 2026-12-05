@@ -214,23 +214,25 @@ is requested interactively. To start from another Mac, use `ssh -t mini` first.
 
 ### Release without a prompt
 
-An agent, or anyone without the password at hand, runs the release through
-`op run`, which reads the signing-keychain password from the 1Password item
-`opchain-release-signing` (field `keychain-password`) in the `Infra` vault:
+An agent, or anyone without the password at hand, names the 1Password item
+that holds the signing-keychain password, `opchain-release-signing` (field
+`keychain-password`) in the `Infra` vault:
 
 ```bash
-SIGNING_KEYCHAIN_PASSWORD=op://Infra/opchain-release-signing/keychain-password \
-  opchain primary --read op run -- bun run release:local "$opchain_tag"
+SIGNING_KEYCHAIN_PASSWORD_REF=op://Infra/opchain-release-signing/keychain-password \
+  bun run release:local "$opchain_tag"
 ```
 
-The script moves `SIGNING_KEYCHAIN_PASSWORD` into an unexported shell
-variable before anything else runs, so the install, tests, build and helpers
-never see it. After the build it writes a small Swift helper beside the
-signing helpers and pipes the password to it on stdin; the helper unlocks the
-signing keychain with `SecKeychainUnlock`, which fails rather than opening a
-dialog when the password is wrong. The password never appears in argv, a
-file or a child environment. Signing, relocking and the rest of the release
-are the same as the interactive run.
+Only the reference travels through the environment. After the build, the
+script writes a small Swift helper beside the signing helpers and runs
+`opchain primary --read --value-fd 3 op read <reference>` with descriptor 3
+piped into the helper's stdin. The helper drops `op read`'s trailing newline,
+refuses an empty value, and unlocks the signing keychain with
+`SecKeychainUnlock`, which fails rather than opening a dialog when the
+password is wrong. Both commands must succeed before anything is signed. The
+password never appears in argv, a file, a shell variable or an environment,
+so a traced or auto-exporting shell shows only the reference. Signing,
+relocking and the rest of the release are the same as the interactive run.
 
 Only an explicit local invocation starts a release. Pushing a tag alone no
 longer runs code on the Mini. Exit codes: 0 means released, 1 means validation

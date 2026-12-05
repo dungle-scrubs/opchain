@@ -228,7 +228,7 @@ function fixture(): {
   git(["push", "origin", "main", "refs/tags/v1.2.3"]);
   const tools = {
     bun: `printf 'bun %s\\n' "$*" >> "$FAKE_LOG"
-for name in SIGNING_KEYCHAIN_PASSWORD MACOS_SIGNING_KEYCHAIN_PASSWORD APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
+for name in MACOS_SIGNING_KEYCHAIN_PASSWORD APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
   if [[ \${!name+x} ]]; then printf 'legacy-env %s\\n' "$name" >> "$FAKE_LOG"; fi
 done
 [[ "\${FAKE_BUILD_FAIL:-}" != 1 ]] || exit "\${FAKE_BUILD_EXIT:-1}"
@@ -299,6 +299,11 @@ if [[ "$1" == pack ]]; then
   done
   printf ']}]\\n'
 elif [[ "$1" == publish ]]; then touch "$FAKE_NPM_PUBLISHED"; fi`,
+    // A compiled binary in real use: it must not trace its own value under xtrace.
+    opchain: `set +x
+printf 'opchain %s\\n' "$*" >> "$FAKE_LOG"
+[[ "\${FAKE_RELAY_FAIL:-}" != 1 ]] || exit 1
+printf 'fixture-keychain-password\\n' >&3`,
     rmdir: `[[ "\${FAKE_RMDIR_FAIL:-}" != 1 ]] || exit 1
 exec /bin/rmdir "$@"`,
     security: `printf 'security %s\\n' "$*" >> "$FAKE_LOG"
@@ -435,12 +440,15 @@ test("builds the immutable tag, signs, relocks, notarizes, uploads a draft, then
   );
 });
 
-test("unlocks with the password op run supplies, on stdin, and no build step sees it", () => {
+const PASSWORD_REF = "op://Infra/opchain-release-signing/keychain-password";
+
+test("reads the signing-keychain password through the relay into the unlock helper", () => {
   const f = fixture();
-  const r = f.run(undefined, {
-    SIGNING_KEYCHAIN_PASSWORD: "fixture-keychain-password",
-  });
+  const r = f.run(undefined, { SIGNING_KEYCHAIN_PASSWORD_REF: PASSWORD_REF });
   expect(r.status, r.stderr).toBe(0);
+  expect(r.calls).toContain(
+    `opchain primary --read --value-fd 3 op read ${PASSWORD_REF}`,
+  );
   const unlock = r.calls.findIndex((line) => line.startsWith("xcrun swift "));
   const keychain = join(
     f.home,
@@ -450,8 +458,9 @@ test("unlocks with the password op run supplies, on stdin, and no build step see
     /^xcrun swift -suppress-warnings \S+\/unlock-keychain\.swift \S+$/,
   );
   expect(r.calls[unlock]?.endsWith(` ${keychain}`)).toBe(true);
+  // The relay's bytes reach the helper's stdin and nothing else.
   expect(readFileSync(join(f.root, "calls.unlock-stdin"), "utf8")).toBe(
-    "fixture-keychain-password",
+    "fixture-keychain-password\n",
   );
   expect(
     r.calls.some((line) => line.startsWith("security unlock-keychain")),
@@ -460,25 +469,48 @@ test("unlocks with the password op run supplies, on stdin, and no build step see
   expect(unlock).toBeLessThan(
     r.calls.findIndex((line) => line.startsWith("codesign --force")),
   );
-  expect(r.calls.filter((line) => line.startsWith("legacy-env "))).toEqual([]);
   expect(r.calls.join("\n")).not.toContain("fixture-keychain-password");
   expect(r.stdout + r.stderr).not.toContain("fixture-keychain-password");
 });
 
-test("a failed unattended unlock signs nothing and relocks", () => {
+for (const [name, override] of [
+  ["the relay", { FAKE_RELAY_FAIL: "1" }],
+  ["the unlock helper", { FAKE_UNLOCK_FAIL: "1" }],
+] as const) {
+  test(`a failure in ${name} signs nothing and relocks`, () => {
+    const f = fixture();
+    const r = f.run(undefined, {
+      ...override,
+      SIGNING_KEYCHAIN_PASSWORD_REF: PASSWORD_REF,
+    });
+    expect(r.status).toBe(1);
+    expect(r.calls.some((line) => line.includes("--sign "))).toBe(false);
+    expect(
+      r.calls.some((line) => line.startsWith("security lock-keychain")),
+    ).toBe(true);
+    expect(r.calls.some((line) => line.startsWith("gh release create"))).toBe(
+      false,
+    );
+  });
+}
+
+test("refuses a password reference that is not op:// before releasing", () => {
+  const f = fixture();
+  const r = f.run(undefined, { SIGNING_KEYCHAIN_PASSWORD_REF: "Infra/item" });
+  expect(r.status).toBe(1);
+  expect(r.stderr).toContain("must be an op:// reference");
+  expect(r.calls).toEqual([]);
+});
+
+test("traced and auto-exporting shells carry no password, only the reference", () => {
   const f = fixture();
   const r = f.run(undefined, {
-    FAKE_UNLOCK_FAIL: "1",
-    SIGNING_KEYCHAIN_PASSWORD: "fixture-keychain-password",
+    SHELLOPTS: "xtrace:allexport",
+    SIGNING_KEYCHAIN_PASSWORD_REF: PASSWORD_REF,
   });
-  expect(r.status).toBe(1);
-  expect(r.calls.some((line) => line.includes("--sign "))).toBe(false);
-  expect(
-    r.calls.some((line) => line.startsWith("security lock-keychain")),
-  ).toBe(true);
-  expect(r.calls.some((line) => line.startsWith("gh release create"))).toBe(
-    false,
-  );
+  expect(r.status, r.stderr).toBe(0);
+  expect(r.stderr).toContain(PASSWORD_REF);
+  expect(r.stdout + r.stderr).not.toContain("fixture-keychain-password");
 });
 
 test("rejects usage, CI execution, and a non-Mac before invoking release tools", () => {
