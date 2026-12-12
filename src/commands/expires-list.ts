@@ -20,6 +20,10 @@ export async function runExpiresList(
     return commandFailure("Invalid command shape for expires list.\n");
   }
 
+  if (request.trailingArgs.length !== 0) {
+    return commandFailure("expires list takes no arguments.\n");
+  }
+
   const { identityName, options } = request;
   const configContext = await loadConfigContext(options);
   if (!configContext.ok) {

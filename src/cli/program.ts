@@ -123,6 +123,7 @@ export function buildProgram(): Command {
       "Select the debug telemetry format: text or json.",
       "text",
     )
+    .helpCommand(false)
     .helpOption("-h, --help", "Display help.");
 
   for (const definition of CLI_COMMAND_DEFINITIONS) {

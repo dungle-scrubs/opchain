@@ -61,6 +61,13 @@ export function loadLegacyConfig(configPath: string): LegacyConfig | null {
     const key = line.slice(0, equalsIndex).trim();
     const value = line.slice(equalsIndex + 1).trim();
 
+    if (
+      value === "" &&
+      ["projects_dir", "read_account", "write_account"].includes(key)
+    ) {
+      throw new TypeError(`${key} must be a non-empty string.`);
+    }
+
     switch (key) {
       case "expires_threshold": {
         const expiresThreshold = parsePositiveInteger(value);

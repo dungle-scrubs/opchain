@@ -140,14 +140,16 @@ export function readTextFile(
  *
  * @param statePath - Expiry state file path.
  * @param state - Serializable expiry state.
+ * @param previous - Snapshot that must still be current for an update.
  * @returns {string | null} Printable error or null on success.
  */
 export function saveExpiryStateResult(
   statePath: string,
   state: ExpiryState,
+  previous?: ExpiryState,
 ): string | null {
   try {
-    saveExpiryState(statePath, state);
+    saveExpiryState(statePath, state, previous);
     return null;
   } catch (error) {
     return formatRuntimeError("Failed to save expiry state", error);

@@ -32,6 +32,11 @@ It reports:
 - explicit reasons when expiry import cannot proceed yet, such as missing
   legacy `read_account`, token resolution failure, or unresolved item metadata
 
+The preview shows the values apply will write. Omitted settings default to
+`~/dev` (expanded), 14 days, `opchain-read`, and `opchain-write`. An explicit
+blank setting fails validation before either target is written. Importing
+legacy expiry records still requires an explicit legacy read account.
+
 If legacy expiry records cannot be resolved during dry-run, the output stays
 explicit and non-destructive.
 
@@ -67,7 +72,8 @@ It fails instead of overwriting when either target already exists:
 - `~/.config/opchain/state/expires/primary.json`
 
 That guard exists to stop silent data loss and sloppy repeated migrations.
-Guarded failures do not remove pre-existing v2 config or expiry state files.
+Guarded failures preserve both targets and report `rollback_performed: false`.
+A rollback removes a new config when the expiry state write fails.
 
 ## Imported values
 

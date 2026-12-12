@@ -47,8 +47,8 @@ export function createExpiryTracker(identityName: string): ExpiryTracker {
     return loadExpiryStateResult(statePath, identityName);
   }
 
-  function saveState(state: ExpiryState): string | null {
-    return saveExpiryStateResult(statePath, state);
+  function saveState(previous: ExpiryState, state: ExpiryState): string | null {
+    return saveExpiryStateResult(statePath, state, previous);
   }
 
   return {
@@ -99,6 +99,7 @@ export function createExpiryTracker(identityName: string): ExpiryTracker {
       }
 
       const saveError = saveState(
+        stateResult.value,
         upsertExpiryTrackedItem(stateResult.value, trackedItem),
       );
       if (saveError !== null) {
@@ -136,6 +137,7 @@ export function createExpiryTracker(identityName: string): ExpiryTracker {
       }
 
       const saveError = saveState(
+        stateResult.value,
         removeExpiryTrackedItem(stateResult.value, vaultUuid, itemUuid),
       );
       if (saveError !== null) {
@@ -235,7 +237,7 @@ export function createExpiryTracker(identityName: string): ExpiryTracker {
         );
       }
 
-      const saveError = saveState({
+      const saveError = saveState(stateResult.value, {
         identity: stateResult.value.identity,
         trackedItems: scannedItems,
         version: stateResult.value.version,

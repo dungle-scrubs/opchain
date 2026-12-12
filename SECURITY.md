@@ -316,7 +316,9 @@ State writes must use:
 - rename into place
 - a lock strategy for concurrent writers
 
-Anything weaker invites state corruption under repeated agent use.
+Before replacing expiry state, add, remove and scan compare their original
+snapshot with the current file under the lock. A stale command exits 1 and
+leaves the newer file intact. Metadata lookups run outside the lock.
 
 ## Token resolution
 

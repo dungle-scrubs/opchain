@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import { assertPathSegment } from "../cli/paths.ts";
 
@@ -244,9 +245,14 @@ export function loadExpiryStateOrEmpty(
  *
  * @param statePath - Absolute or relative path to the state file.
  * @param state - Serializable expiry state.
+ * @param previous - Snapshot used to compute this update, checked under the lock.
  * @returns {void} Nothing.
  */
-export function saveExpiryState(statePath: string, state: ExpiryState): void {
+export function saveExpiryState(
+  statePath: string,
+  state: ExpiryState,
+  previous?: ExpiryState,
+): void {
   const directoryPath = dirname(statePath);
   const temporaryPath = join(
     directoryPath,
@@ -270,6 +276,20 @@ export function saveExpiryState(statePath: string, state: ExpiryState): void {
       }
 
       throw error;
+    }
+
+    // A scan can spend minutes reading metadata. Keep that work outside the
+    // lock, but never publish a result computed from a superseded list.
+    if (
+      previous &&
+      !isDeepStrictEqual(
+        previous,
+        loadExpiryStateOrEmpty(statePath, previous.identity),
+      )
+    ) {
+      throw new ExpiryStateError(
+        "Expiry state changed during the operation. Retry the command.",
+      );
     }
 
     writeFileSync(temporaryPath, `${JSON.stringify(state, null, 2)}\n`, "utf8");

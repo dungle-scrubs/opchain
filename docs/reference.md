@@ -16,7 +16,7 @@ Lookup reference for every opchain command, flag, refusal form, and configuratio
 | `opchain <identity> secrets inspect <op://...>` | Print metadata for one reference: vault, item, field labels, `expires_at`. Fails with `item not found`, `field not found`, `more than one field matches`, `vault not found or not visible to this identity` or `1Password could not be reached`, never with op's own text. |
 | `opchain <identity> secrets validate [path] [--project-wide]` | Validate a file or directory, defaulting to the current directory. `--project-wide` selects `projects_dir` instead and cannot be combined with a path. |
 | `opchain <identity> expires add <op://...>` | Track one expiring record. |
-| `opchain <identity> expires remove <vault-uuid>/<item-uuid>` | Remove one tracked record. |
+| `opchain <identity> expires remove <vault-uuid>/<item-uuid>` | Remove one tracked record. Supply exactly one pair of nonempty IDs. |
 | `opchain <identity> expires list` | List tracked records by vault and item UUID. |
 | `opchain <identity> expires scan` | Re-read every tracked record and report its status. |
 | `opchain doctor` | Report binary path, config path, identities, profiles, and vault guidance. |
@@ -266,9 +266,9 @@ While `op` runs, opchain forwards SIGTERM, SIGINT, and SIGHUP to the `op` proces
 
 ## Expiry tracking
 
-State is stored per identity in `~/.config/opchain/state/expires/<identity>.json`. Records are keyed by vault UUID and item UUID; vault and item titles are display metadata only. State writes go through a same-directory temporary file, a rename into place, and a lock for concurrent writers.
+State is stored per identity in `~/.config/opchain/state/expires/<identity>.json`. Records are keyed by vault UUID and item UUID; vault and item titles are display metadata only. State writes use a same-directory temporary file and a rename under a lock. If another command changed the records after an add, removal, or scan read them, the stale command exits 1 without replacing them. Retry that command to use the latest list.
 
-`expires add` resolves the reference with `op item get --format json` and fails when the item has no top-level `expires_at` date: an expiry kept in a custom date field cannot be tracked. `expires scan` reports each record as `healthy`, `expiring`, `expired`, or `missing` against `expires_threshold_days`. `missing` means the item lookup failed; it does not establish that the item was deleted. Nothing scans automatically: there are no notifications, no background jobs, and no rotation.
+`expires add` resolves the reference with `op item get --format json` and fails when the item has no top-level `expires_at` date: an expiry kept in a custom date field cannot be tracked. `expires scan` reports each record as `healthy`, `expiring`, `expired`, `missing`, or `invalid` against `expires_threshold_days`. `invalid` means the expiry date could not be parsed. `missing` means the item lookup failed; it does not establish that the item was deleted. Nothing scans automatically: there are no notifications, no background jobs, and no rotation.
 
 ## Security notes
 

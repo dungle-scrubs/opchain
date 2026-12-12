@@ -102,7 +102,7 @@ export async function runMigrateV1(
       createTelemetryEvent("migration.apply", {
         mode: "apply",
         outcome: "failure",
-        rollback_performed: true,
+        rollback_performed: applyResult.rollbackPerformed,
         wrote_expires_state: false,
         wrote_v2_config: false,
       }),
