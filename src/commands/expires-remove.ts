@@ -22,18 +22,16 @@ export async function runExpiresRemove(
   }
 
   const { identityName, options } = request;
-  const [removalTarget] = request.trailingArgs;
-
-  if (removalTarget === undefined || !removalTarget.includes("/")) {
+  const [vaultUuid, itemUuid, extra] =
+    request.trailingArgs[0]?.split("/") ?? [];
+  if (
+    request.trailingArgs.length !== 1 ||
+    !vaultUuid?.trim() ||
+    !itemUuid?.trim() ||
+    extra !== undefined
+  ) {
     return commandFailure(
-      "expires remove currently requires <vault-uuid>/<item-uuid>.\n",
-    );
-  }
-
-  const [vaultUuid, itemUuid] = removalTarget.split("/");
-  if (vaultUuid === undefined || itemUuid === undefined) {
-    return commandFailure(
-      "expires remove currently requires <vault-uuid>/<item-uuid>.\n",
+      "expires remove requires exactly one <vault-uuid>/<item-uuid>.\n",
     );
   }
 

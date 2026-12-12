@@ -24,9 +24,9 @@ export async function runExpiresAdd(
   const { identityName, options } = request;
   const [reference] = request.trailingArgs;
 
-  if (reference === undefined) {
+  if (reference === undefined || request.trailingArgs.length !== 1) {
     return commandFailure(
-      "expires add currently requires an explicit reference.\n",
+      "expires add requires exactly one explicit reference.\n",
     );
   }
 

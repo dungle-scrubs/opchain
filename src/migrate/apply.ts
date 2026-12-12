@@ -9,7 +9,6 @@ import { dirname, join } from "node:path";
 
 import { saveExpiryStateResult } from "../cli/io.ts";
 import { resolveConfigPath, resolveExpiryStatePath } from "../cli/paths.ts";
-import type { RuntimeResult } from "../cli/result.ts";
 
 import type { MigrationPlan } from "./plan.ts";
 
@@ -18,19 +17,13 @@ type AppliedMigration = {
   readonly v2ExpiresPath: string;
 };
 
-/**
- * Removes files created by the current migration attempt.
- *
- * @param filePaths - Current-attempt files to remove.
- * @returns {void} Nothing.
- */
-function rollbackCreatedFiles(filePaths: readonly string[]): void {
-  for (const filePath of filePaths) {
-    if (existsSync(filePath)) {
-      unlinkSync(filePath);
-    }
-  }
-}
+type ApplyResult =
+  | { readonly ok: true; readonly value: AppliedMigration }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly rollbackPerformed: boolean;
+    };
 
 /**
  * Writes one migration target through a same-directory temp file.
@@ -54,11 +47,9 @@ function writeMigrationTarget(targetPath: string, content: string): void {
  * Applies one previously built migration plan.
  *
  * @param plan - Validated migration plan.
- * @returns {RuntimeResult<AppliedMigration>} Written paths or a printable error.
+ * @returns {ApplyResult} Written paths or a printable error.
  */
-export function applyMigrationPlan(
-  plan: MigrationPlan,
-): RuntimeResult<AppliedMigration> {
+export function applyMigrationPlan(plan: MigrationPlan): ApplyResult {
   const v2ConfigPath = resolveConfigPath();
   const v2ExpiresPath = resolveExpiryStatePath("primary");
   if (existsSync(v2ConfigPath) || existsSync(v2ExpiresPath)) {
@@ -66,38 +57,41 @@ export function applyMigrationPlan(
       error:
         "migrate-v1 apply is guarded: target v2 config or expires state already exists.",
       ok: false,
+      rollbackPerformed: false,
     };
   }
-
-  const createdFiles: string[] = [];
 
   try {
     mkdirSync(dirname(v2ConfigPath), { recursive: true });
     writeMigrationTarget(v2ConfigPath, `${plan.migratedConfigToml}\n`);
-    createdFiles.push(v2ConfigPath);
-
-    const stateSaveError = saveExpiryStateResult(v2ExpiresPath, {
-      identity: "primary",
-      trackedItems: plan.trackedItems,
-      version: 1,
-    });
-    if (stateSaveError !== null) {
-      rollbackCreatedFiles([...createdFiles, v2ExpiresPath]);
-      return {
-        error: stateSaveError,
-        ok: false,
-      };
-    }
-    createdFiles.push(v2ExpiresPath);
   } catch (error) {
-    rollbackCreatedFiles([...createdFiles, v2ExpiresPath]);
     return {
       error:
         error instanceof Error
           ? `Failed to apply migration: ${error.message}`
           : "Failed to apply migration.",
       ok: false,
+      rollbackPerformed: false,
     };
+  }
+
+  const stateSaveError = saveExpiryStateResult(v2ExpiresPath, {
+    identity: "primary",
+    trackedItems: plan.trackedItems,
+    version: 1,
+  });
+  if (stateSaveError !== null) {
+    // Only the config was published by this attempt.
+    try {
+      unlinkSync(v2ConfigPath);
+    } catch {
+      return {
+        ok: false,
+        error: `${stateSaveError} Failed to roll back the new config.`,
+        rollbackPerformed: false,
+      };
+    }
+    return { ok: false, error: stateSaveError, rollbackPerformed: true };
   }
 
   return {

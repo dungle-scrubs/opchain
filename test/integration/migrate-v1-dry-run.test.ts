@@ -37,6 +37,11 @@ describe("migrate-v1 --dry-run", () => {
         env: {
           ...process.env,
           HOME: homePath,
+          OPCHAIN_SECURITY_PATH: join(
+            process.cwd(),
+            "test/fixtures/bin/security",
+          ),
+          OPCHAIN_OP_PATH: join(process.cwd(), "test/fixtures/bin/op"),
         },
       },
     );
@@ -46,7 +51,9 @@ describe("migrate-v1 --dry-run", () => {
     expect(result.stdout).toContain("Legacy expires: ");
     expect(result.stdout).toContain("Map opchain-read -> primary.read");
     expect(result.stdout).toContain("Map opchain-write -> primary.write");
-    expect(result.stdout).toContain("Set defaults.projects_dir -> ~/dev");
+    expect(result.stdout).toContain(
+      `Set defaults.projects_dir -> ${join(homePath, "dev")}`,
+    );
     expect(result.stdout).toContain(
       "Set defaults.expires_threshold_days -> 14",
     );

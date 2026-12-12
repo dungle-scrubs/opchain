@@ -166,6 +166,8 @@ opchain primary expires scan
 `scan` refreshes explicitly tracked items and reports their status against
 `expires_threshold_days`; it does not send notifications or rotate tokens.
 Tracking requires the item's top-level `expires_at` date, not a custom date field.
+If another command changes the tracked list during a scan, the scan exits 1.
+Retry the scan to refresh the latest list.
 See [expiry tracking](docs/reference.md#expiry-tracking) for statuses and storage.
 
 ## Reference
@@ -173,6 +175,7 @@ See [expiry tracking](docs/reference.md#expiry-tracking) for statuses and storag
 ### Commands
 
 ```text
+opchain <-h|--help>
 opchain [--debug] [--debug-format text|json] <command>
 opchain identity list
 opchain token set --identity <name> --profile <name> [--stdin]

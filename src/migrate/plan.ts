@@ -83,31 +83,28 @@ export function escapeTomlString(value: string): string {
   return result;
 }
 
-/**
- * Builds the migrated v2 config TOML for the current single-machine setup.
- *
- * @param legacyConfig - Parsed legacy config values.
- * @returns {string} TOML config content.
- */
-function buildMigratedConfigToml(
-  legacyConfig: NonNullable<ReturnType<typeof loadLegacyConfig>>,
-): string {
-  const projectsDir = expandHomePath(legacyConfig.projectsDir ?? "~/dev");
+type MigrationSettings = {
+  readonly projectsDir: string;
+  readonly expiresThreshold: number;
+  readonly readAccount: string;
+  readonly writeAccount: string;
+};
 
+function buildMigratedConfigToml(settings: MigrationSettings): string {
   return [
     "[defaults]",
-    `projects_dir = "${escapeTomlString(projectsDir)}"`,
-    `expires_threshold_days = ${legacyConfig.expiresThreshold ?? 14}`,
+    `projects_dir = "${escapeTomlString(settings.projectsDir)}"`,
+    `expires_threshold_days = ${settings.expiresThreshold}`,
     "",
     "[identities.primary]",
     'default_mode = "auto"',
     'vaults = ["Example"]',
     "",
     "[identities.primary.profiles.read]",
-    `keychain_account = "${escapeTomlString(legacyConfig.readAccount ?? "opchain-read")}"`,
+    `keychain_account = "${escapeTomlString(settings.readAccount)}"`,
     "",
     "[identities.primary.profiles.write]",
-    `keychain_account = "${escapeTomlString(legacyConfig.writeAccount ?? "opchain-write")}"`,
+    `keychain_account = "${escapeTomlString(settings.writeAccount)}"`,
     "",
   ].join("\n");
 }
@@ -227,15 +224,21 @@ export async function buildMigrationPlan(
     };
   }
 
+  const settings: MigrationSettings = {
+    projectsDir: expandHomePath(legacyConfig.projectsDir ?? "~/dev"),
+    expiresThreshold: legacyConfig.expiresThreshold ?? 14,
+    readAccount: legacyConfig.readAccount ?? "opchain-read",
+    writeAccount: legacyConfig.writeAccount ?? "opchain-write",
+  };
   const legacyExpiresPath = resolveLegacyExpiresPath();
   const legacyExpiryRecords = loadLegacyExpires(legacyExpiresPath);
   const outputLines = [
     `Legacy config: ${legacyConfigPath}`,
     `Legacy expires: ${legacyExpiresPath}`,
-    `Map ${legacyConfig.readAccount ?? "(missing)"} -> primary.read`,
-    `Map ${legacyConfig.writeAccount ?? "(missing)"} -> primary.write`,
-    `Set defaults.projects_dir -> ${legacyConfig.projectsDir ?? "(missing)"}`,
-    `Set defaults.expires_threshold_days -> ${legacyConfig.expiresThreshold ?? "(missing)"}`,
+    `Map ${settings.readAccount} -> primary.read`,
+    `Map ${settings.writeAccount} -> primary.write`,
+    `Set defaults.projects_dir -> ${settings.projectsDir}`,
+    `Set defaults.expires_threshold_days -> ${settings.expiresThreshold}`,
   ];
 
   const legacyExpiryResolution = await resolveLegacyExpiryRecords(
@@ -251,7 +254,7 @@ export async function buildMigrationPlan(
       expiresRecordCount: legacyExpiryRecords.length,
       legacyConfigPath,
       legacyExpiresPath,
-      migratedConfigToml: buildMigratedConfigToml(legacyConfig),
+      migratedConfigToml: buildMigratedConfigToml(settings),
       outputLines: [...outputLines, ...legacyExpiryResolution.outputLines],
       projectsDirHomeExpanded:
         legacyConfig.projectsDir === null ||

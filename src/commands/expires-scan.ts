@@ -21,6 +21,10 @@ export async function runExpiresScan(
     return commandFailure("Invalid command shape for expires scan.\n");
   }
 
+  if (request.trailingArgs.length !== 0) {
+    return commandFailure("expires scan takes no arguments.\n");
+  }
+
   const { identityName, options } = request;
   const identityContext = await resolveReadIdentityContext(
     options,
